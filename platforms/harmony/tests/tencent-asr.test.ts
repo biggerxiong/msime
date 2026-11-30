@@ -242,6 +242,10 @@ function officialUrl(index: number): string {
   check(delivered !== null && delivered.kind === "final" && delivered.text === "早松手结果",
     "写入确认后才交早松手的 final");
 
+  // 队列必须覆盖整个握手期限：15 秒期限 + 1 秒余量，长握手不该先以「队列已满」失败。
+  check(TENCENT_ASR_MAX_PENDING_BYTES >= 16000 * 2 * (TENCENT_ASR_STARTUP_TIMEOUT_MS / 1000 + 1),
+    "握手前队列要覆盖握手期限");
+
   const overflow = new TencentAsrAudioQueue();
   check(overflow.offer(new Uint8Array(1)) === "ignored", "半采样不进入队列");
   check(overflow.offer(new Uint8Array(TENCENT_ASR_MAX_PENDING_BYTES + 2)) === "full",

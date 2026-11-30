@@ -13,8 +13,8 @@ export const TENCENT_ASR_MAX_MILLIS: number = 300000;
 export const TENCENT_ASR_MAX_PCM_BYTES: number = 16000 * 2 * 300;
 /** 建立连接并收到业务握手的总时限；连接卡住不能等到录音上限。 */
 export const TENCENT_ASR_STARTUP_TIMEOUT_MS: number = 15000;
-/** 握手前只在内存里留 10 秒 PCM；超过这个上限就终止会话，不无限积压。 */
-export const TENCENT_ASR_MAX_PENDING_BYTES: number = 16000 * 2 * 10;
+/** 握手前只在内存里留 16 秒 PCM；比 15 秒握手期限多一秒，握手慢时先撞期限而不是队列上限。 */
+export const TENCENT_ASR_MAX_PENDING_BYTES: number = 16000 * 2 * 16;
 
 /** 从会话开始算，握手启动期限是否已过；供宿主计时和收尾等待共用。 */
 export function tencentAsrStartupExpired(startedAt: number, now: number): boolean {

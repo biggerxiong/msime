@@ -2,6 +2,7 @@ export {};
 
 declare function require(name: "fs"): { readFileSync(path: string, encoding: "utf8"): string };
 declare function require(name: "module"): { stripTypeScriptTypes(source: string): string };
+declare const __dirname: string;
 
 interface VoiceView {
   voiceText: string;
@@ -21,7 +22,7 @@ function check(condition: boolean, message: string): void {
 
 // 执行真实的结果交付方法，只替换原生会话与时钟，避免在测试里另写一份收尾逻辑。
 const source = require("fs").readFileSync(
-  "platforms/harmony/entry/src/main/ets/keyboard/KeyboardView.ets",
+  `${__dirname}/../../../platforms/harmony/entry/src/main/ets/keyboard/KeyboardView.ets`,
   "utf8",
 );
 const start = source.indexOf("  private deliverVoice(");
