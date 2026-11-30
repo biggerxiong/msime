@@ -121,7 +121,7 @@ final class DoubaoStreamSession {
     /** 腾讯云业务握手；其他协议直接放行。失败、取消和结束也会放行，避免发送线程多等。 */
     private final CountDownLatch handshake;
     /** 腾讯云按单调时钟排队发送；只由发送线程读写。 */
-    private long nextSendNanos;
+    private final TencentAsrPacer pacer = new TencentAsrPacer();
     private static final long BYTES_PER_SECOND = (long) WavAudio.SAMPLE_RATE * 2;
     /** 读线程上解码（共享层 JNI）或回调抛出的意外异常；会话结束后在调用线程上重新抛出。 */
     private volatile Throwable crash;
@@ -243,13 +243,15 @@ final class DoubaoStreamSession {
     private Outcome sendTextProtocol() {
         if (!awaitHandshake(handshakeTimeoutMillis)) {
             // 先结束会话；失败原因如果已经由读线程记下，finish 不会覆盖它。
-            finish(HttpAsrRecognizer.Failure.TIMEOUT);
+            finish(stopped.get() && !cancelled.get()
+                ? HttpAsrRecognizer.Failure.EMPTY : HttpAsrRecognizer.Failure.TIMEOUT);
             return outcome(false);
         }
         byte[] chunk = new byte[chunkBytes];
         byte[] scratch = new byte[chunkBytes];
         int filled = 0;
         long sent = 0;
+        boolean captured = false;
         boolean capped = false;
         try {
             while (true) {
@@ -279,10 +281,18 @@ final class DoubaoStreamSession {
                 System.arraycopy(scratch, 0, chunk, filled, read);
                 filled += read;
                 sent += read;
+                captured = true;
                 if (filled == chunkBytes) {
                     sendRawChunk(chunk, filled);
                     filled = 0;
                 }
+            }
+            // 一帧 PCM 都没读到（快按快松、握手后才松手）时按空结果收尾，不发空 end：
+            // 服务端对空流的处理没有保证，鸿蒙同样走 finishEmpty。
+            if (!captured && filled == 0) {
+                finish(cancelled.get() ? HttpAsrRecognizer.Failure.CANCELLED
+                    : HttpAsrRecognizer.Failure.EMPTY);
+                return outcome(false);
             }
             // S16LE 以两字节为一个样点；停止时的尾包只取偶数字节，不留半个样点。
             int tail = filled & ~1;
@@ -306,30 +316,45 @@ final class DoubaoStreamSession {
         return outcome(capped);
     }
 
-    /** 等业务握手；失败、取消和结束都会把等待放行。 */
+    /**
+     * 等业务握手；失败、取消和结束都会把等待放行。
+     *
+     * <p>分小段等，松手（{@code stopped}）或取消能立即返回：快速点按时不该让用户等满握手期限，
+     * 随后按空结果收尾即可。
+     */
     private boolean awaitHandshake(long millis) {
         if (millis <= 0 || handshake.getCount() == 0) return true;
-        try {
-            boolean arrived = handshake.await(millis, TimeUnit.MILLISECONDS);
-            return arrived && !cancelled.get() && done.getCount() > 0;
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            finish(HttpAsrRecognizer.Failure.CANCELLED);
-            return false;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+        while (true) {
+            // 握手与松手同时到达时按已握手处理：随后按「停止采集 + 排空/空结果」收尾，
+            // 不能把已经建立的会话误判成握手超时。
+            if (handshake.getCount() == 0) return true;
+            if (done.getCount() == 0 || cancelled.get() || stopped.get()) return false;
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) return false;
+            try {
+                if (done.await(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(20)),
+                        TimeUnit.NANOSECONDS))
+                    return false;
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                finish(HttpAsrRecognizer.Failure.CANCELLED);
+                return false;
+            }
         }
     }
 
     /**
-     * 按 1 倍速发送一块裸 PCM。下一块的时刻从这一块实际写完之后算起，而不是从排队时算起：
-     * 网络慢或某次写阻塞时，旧算法会在落后不到一秒时把几块连在一起突发出去。
+     * 按 1 倍速发送一块裸 PCM。下一块的应发时刻锚在上一块的应发时刻，发送耗时和轮询延迟只
+     * 平移一次、不逐包累积；落后超过一包时从完成时刻重排，不把多包连在一起突发。
      */
     private void sendRawChunk(byte[] chunk, int length) throws IOException {
         long now = System.nanoTime();
-        if (nextSendNanos == 0) nextSendNanos = now;
-        if (!awaitUntil(nextSendNanos)) throw new InterruptedIOException("session ended");
+        if (pacer.nextSendNanos() == 0) pacer.reset(now);
+        if (!awaitUntil(pacer.nextSendNanos())) throw new InterruptedIOException("session ended");
         connection.send(WebSocketFrames.OPCODE_BINARY, Arrays.copyOf(chunk, length));
         long duration = (long) length * 1_000_000_000L / BYTES_PER_SECOND;
-        nextSendNanos = System.nanoTime() + duration;
+        pacer.sent(System.nanoTime(), duration);
     }
 
     /** 睡到截止时刻；会话结束或取消时立即返回 false，不把阻塞中的停止拖到下一块。 */

@@ -50,6 +50,9 @@ public final class DoubaoStreamSessionSmoke {
         tencentChunkAndDurationLimitsArePinned();
         tencentMergesShortReadsIntoFullChunks();
         tencentSendsOnlyEvenTailPackets();
+        tencentPacerAnchorsToScheduledTime();
+        tencentStopBeforeHandshakeEndsEmptyQuickly();
+        tencentEmptyCaptureDoesNotSendEnd();
         System.out.println("DoubaoStreamSessionSmoke passed");
     }
 
@@ -486,7 +489,6 @@ public final class DoubaoStreamSessionSmoke {
                 }
                 if (text.equals("FINAL")) return new DoubaoStreamSession.Update("最终", true);
                 if (text.length() == TencentAsrCodec.MAX_MESSAGE_BYTES) {
-                    exact.stopped.set(true);
                     return new DoubaoStreamSession.Update("边界", false);
                 }
                 return null;
@@ -504,6 +506,10 @@ public final class DoubaoStreamSessionSmoke {
             java.util.Arrays.copyOfRange(boundary, 0, half), false));
         exact.server.push(frame(WebSocketFrames.OPCODE_CONTINUATION,
             java.util.Arrays.copyOfRange(boundary, half, boundary.length), true));
+        // 读满一块音频后再松手：空采集分支不该影响这条边界消息的收发。
+        exact.onRead = index -> {
+            if (index == 1) exact.stopped.set(true);
+        };
         exact.connection.onTextEnd = () -> exact.server.push(text("FINAL"));
         DoubaoStreamSession.Outcome accepted = exact.run();
         check(accepted.failure() == null && "最终".equals(accepted.text()),
@@ -658,6 +664,60 @@ public final class DoubaoStreamSessionSmoke {
         check(tail.payload()[0] == 0x5a && tail.payload()[1] == 0x5a, "尾包也是裸 PCM");
         check(harness.connection.sends.get(1).opcode() == WebSocketFrames.OPCODE_TEXT,
             "尾包之后是文本 end");
+    }
+
+    /** 发送节拍：完成延迟不逐包累积，落后超过一包才从完成时刻重排。 */
+    private static void tencentPacerAnchorsToScheduledTime() {
+        final long interval = 200_000_000L;
+        TencentAsrPacer pacer = new TencentAsrPacer();
+        pacer.reset(1_000_000_000L);
+        check(pacer.sent(1_005_000_000L, interval) == 1_200_000_000L,
+            "完成晚 5ms 时下一包仍在计划时刻");
+        check(pacer.sent(1_205_000_000L, interval) == 1_400_000_000L,
+            "连续晚 5ms 不会把计划时刻往后推");
+        TencentAsrPacer late = new TencentAsrPacer();
+        late.reset(0L);
+        check(late.sent(600_000_000L, interval) == 800_000_000L,
+            "落后超过一包时从完成时刻重排");
+    }
+
+    /** 握手没到就松手：立即按空结果收尾，不等满握手期限，也不发空 end。 */
+    private static void tencentStopBeforeHandshakeEndsEmptyQuickly() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.handshakeTimeoutMillis = 5_000;
+        Thread stopper = new Thread(() -> {
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            harness.stopped.set(true);
+        }, "smoke-tencent-stop");
+        stopper.setDaemon(true);
+        long started = System.nanoTime();
+        stopper.start();
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        check(outcome.text() == null && outcome.failure() == HttpAsrRecognizer.Failure.EMPTY,
+            "没等到握手就松手按空结果收尾");
+        check(elapsedMillis < 2_000, "松手后立即收尾，不等满五秒握手期限");
+        check(harness.microphone.reads.get() == 0, "握手前不读麦克风");
+        check(harness.connection.sends.isEmpty(), "不发任何帧，包括空 end");
+    }
+
+    /** 握手到了但一帧 PCM 都没读到：空结果，不发空 end。 */
+    private static void tencentEmptyCaptureDoesNotSendEnd() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.server.push(text("HANDSHAKE"));
+        harness.microphone.maxRead = 0;
+        harness.onRead = index -> {
+            if (index == 1) harness.stopped.set(true);
+        };
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        check(outcome.text() == null && outcome.failure() == HttpAsrRecognizer.Failure.EMPTY,
+            "没有 PCM 时按空结果收尾");
+        check(harness.connection.sends.isEmpty(), "空采集不发空 end");
     }
 
     /** 一次会话的假环境：服务端回包流、连接、麦克风和帧编解码。 */
