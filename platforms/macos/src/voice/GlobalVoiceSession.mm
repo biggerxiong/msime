@@ -133,9 +133,7 @@
     _options = MSIMEVoiceQuery([self voiceDefaults], 0, NO);
     _socket = [self providerSocket];
     if (_socket.length) _options = MSIMEVoiceProviderSocketOptions(_options);
-    if (MSIMEVoiceASRTokenMissing(_options[@"asr_provider"], _options[@"asr_token"], _socket.length != 0)) {
-        [self fail:MSIMEVoiceFailureMissingToken error:nil]; return MSIMEGlobalVoiceStartFailed;
-    }
+    // 腾讯三项凭据比通用的扁平 token 更具体：先报缺 AppID/SecretID/SecretKey，别把用户送去设置页填别的服务的 API Token。
     if (MSIMEVoiceTencentCredentialsMissing(_options[@"asr_provider"], _options[@"tencent_app_id"],
             _options[@"tencent_secret_id"], _options[@"asr_token"], _socket.length != 0)) {
         NSError *missing = [NSError errorWithDomain:@"app.msime.client.voice.tencent" code:1
@@ -143,6 +141,9 @@
                 @"腾讯云语音识别缺少 AppID、SecretID 或 SecretKey，请打开输入法菜单的「腾讯云语音识别…」填写。"}];
         [self fail:MSIMEVoiceFailureProvider error:missing];
         return MSIMEGlobalVoiceStartFailed;
+    }
+    if (MSIMEVoiceASRTokenMissing(_options[@"asr_provider"], _options[@"asr_token"], _socket.length != 0)) {
+        [self fail:MSIMEVoiceFailureMissingToken error:nil]; return MSIMEGlobalVoiceStartFailed;
     }
     if (MSIMEVoiceLocalModelMissing(_options[@"asr_provider"], _socket.length != 0,
         MSIMELocalVoiceModelDirectory(_options[@"asr_model_path"]))) {

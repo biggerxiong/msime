@@ -983,6 +983,84 @@ final class CustomServiceTests: XCTestCase {
     XCTAssertFalse(CustomServiceConfiguration.validTencentSecretKey("line1\rline2"))
   }
 
+  /// C ABI 信封形状：签名地址由共享 Rust 生成，Swift 只负责解 `{ok, value:{url}}`。这里用真实
+  /// 静态库跑一次，替身 codec 测不到这一层；失败时共享层只回固定文案，不回显凭据。
+  func testTencentHostCodecReadsTheRealSigningEnvelope() throws {
+    let url = try TencentHostCodec().signedURL(
+      appID: "1259220000", secretID: "AKIDsyntheticSecretId", secretKey: "syntheticSecretKey",
+      model: "Hy-ASR-3.0-preview", enableITN: true, enablePunctuation: false)
+    XCTAssertTrue(url.absoluteString.hasPrefix("wss://asr.cloud.tencent.com/asr/v2/1259220000?"),
+                  url.absoluteString)
+    XCTAssertTrue(url.absoluteString.contains("signature="), url.absoluteString)
+    XCTAssertFalse(url.absoluteString.contains("syntheticSecretKey"), "SecretKey 不能出现在签名地址里")
+    XCTAssertEqual(url.scheme, "wss")
+    XCTAssertEqual(url.host, "asr.cloud.tencent.com")
+    XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.path, "/asr/v2/1259220000")
+    XCTAssertThrowsError(try TencentHostCodec().signedURL(
+      appID: "", secretID: "AKIDsyntheticSecretId", secretKey: "syntheticSecretKey",
+      model: "Hy-ASR-3.0-preview", enableITN: true, enablePunctuation: true)) { error in
+      XCTAssertEqual(error as? TencentVoiceError, .invalidConfiguration)
+    }
+  }
+
+  /// decode 的信封是 `{ok, value:{handshake,last,error_code,segments,text}}`；分句拼接和错误帧都由
+  /// 共享 Rust 决定，Swift 只解字段。这里同样走真实静态库，钉住键名和类型。
+  func testTencentHostCodecReadsTheRealDecodeEnvelope() throws {
+    let codec = TencentHostCodec()
+    let handshake = try codec.decode(segments: [], message: #"{"code":0,"message":"success"}"#)
+    XCTAssertTrue(handshake.handshake)
+    XCTAssertFalse(handshake.last)
+    XCTAssertNil(handshake.errorCode)
+    XCTAssertEqual(handshake.segments, [])
+    XCTAssertEqual(handshake.text, "")
+
+    let partial = try codec.decode(
+      segments: [], message: #"{"code":0,"result":{"index":0,"slice_type":1,"voice_text_str":"合成中间结果"}}"#)
+    XCTAssertFalse(partial.handshake || partial.last)
+    XCTAssertEqual(partial.segments, [TencentVoiceSegment(text: "合成中间结果", stable: false)])
+    XCTAssertEqual(partial.text, "合成中间结果")
+
+    let stable = try codec.decode(
+      segments: partial.segments,
+      message: #"{"code":0,"result":{"index":0,"slice_type":2,"voice_text_str":"合成稳态句"}}"#)
+    XCTAssertEqual(stable.segments, [TencentVoiceSegment(text: "合成稳态句", stable: true)])
+    XCTAssertEqual(stable.text, "合成稳态句")
+
+    let final = try codec.decode(
+      segments: stable.segments,
+      message: #"{"code":0,"final":1,"result":{"index":1,"slice_type":2,"voice_text_str":" 结尾"}}"#)
+    XCTAssertTrue(final.last)
+    XCTAssertEqual(final.segments.count, 2)
+    XCTAssertEqual(final.text, "合成稳态句 结尾")
+
+    let error = try codec.decode(segments: [], message: #"{"code":4002,"message":"synthetic diagnostic"}"#)
+    XCTAssertEqual(error.errorCode, 4002)
+    XCTAssertEqual(error.segments, [])
+    XCTAssertEqual(error.text, "")
+
+    XCTAssertThrowsError(try codec.decode(segments: [], message: "{invalid")) { error in
+      XCTAssertEqual(error as? TencentVoiceError, .protocolViolation)
+    }
+  }
+
+  /// 凭据测试信封是 `{ok, value:{ok, message}}`；配置不合法时共享层直接回固定文案、不联网，
+  /// 所以这条可以在没有网络和真实账号时跑。
+  func testTencentHostCodecReadsTheRealCredentialTestEnvelope() async throws {
+    do {
+      _ = try await TencentHostCodec().testCredential(
+        appID: "", secretID: "AKIDsyntheticSecretId", secretKey: "syntheticSecretKey",
+        model: "Hy-ASR-3.0-preview", enableITN: true, enablePunctuation: true)
+      XCTFail("缺 AppID 却通过了凭据测试")
+    } catch let error as TencentVoiceError {
+      guard case .credentialTest(let message) = error else {
+        return XCTFail("错误类型不对：\(error)")
+      }
+      XCTAssertTrue(message.contains("AppID"), message)
+      XCTAssertFalse(message.contains("AKIDsyntheticSecretId"), "不能回显 SecretID")
+      XCTAssertFalse(message.contains("syntheticSecretKey"), "不能回显 SecretKey")
+    }
+  }
+
   func testDoubaoConnectionTestTreatsAnEmptyTranscriptAsAccepted() async throws {
     let transport = DoubaoRequestFixtureTransport()
     let codec = DoubaoVoiceCoordinator.FrameCodec(

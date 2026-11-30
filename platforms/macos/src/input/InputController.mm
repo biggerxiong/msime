@@ -6603,10 +6603,7 @@ static NSUInteger MSIMEAdaptiveHighlightIndex(NSArray<NSDictionary *> *entries, 
     NSUserDefaults *voiceDefaults = NSUserDefaults.standardUserDefaults;
     NSString *primaryProvider = [voiceDefaults stringForKey:@"MSIMEClientVoiceASRProvider"];
     NSString *primaryToken = [voiceDefaults stringForKey:@"MSIMEClientVoiceASRToken"];
-    if (MSIMEVoiceASRTokenMissing(primaryProvider, primaryToken, MSIMEVoiceProviderSocket() != nil)) {
-        [self reportVoiceFailure:MSIMEVoiceFailureMissingToken];
-        return;
-    }
+    // 腾讯三项凭据比通用的扁平 token 更具体：先报缺 AppID/SecretID/SecretKey，别把用户送去设置页填别的服务的 API Token。
     NSString *tencentToken = MSIMEVoiceTokenForProvider(voiceDefaults,
         @"MSIMEClientVoiceASRTokens", @"tencent", @"");
     if (MSIMEVoiceTencentCredentialsMissing(primaryProvider,
@@ -6615,6 +6612,10 @@ static NSUInteger MSIMEAdaptiveHighlightIndex(NSArray<NSDictionary *> *entries, 
             MSIMEVoiceProviderSocket() != nil)) {
         [self reportVoiceFailure:MSIMEVoiceFailureProvider
             detail:@"腾讯云语音识别缺少 AppID、SecretID 或 SecretKey，请打开输入法菜单的「腾讯云语音识别…」填写。"];
+        return;
+    }
+    if (MSIMEVoiceASRTokenMissing(primaryProvider, primaryToken, MSIMEVoiceProviderSocket() != nil)) {
+        [self reportVoiceFailure:MSIMEVoiceFailureMissingToken];
         return;
     }
     if (MSIMEVoiceLocalModelMissing([voiceDefaults stringForKey:@"MSIMEClientVoiceASRProvider"], MSIMEVoiceProviderSocket() != nil,
