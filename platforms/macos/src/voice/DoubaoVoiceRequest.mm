@@ -15,6 +15,8 @@ namespace {
 constexpr std::size_t kDoubaoChunkSamples = 3200; // 200 ms at 16 kHz.
 constexpr NSUInteger kDoubaoResponseLimit = 1024 * 1024;
 constexpr NSUInteger kDoubaoQueuedBytesLimit = 320000;
+// 腾讯云握手最长 10 秒，握手期间不发送；队列要覆盖握手期限再加一秒，不能和期限刚好一样。
+constexpr NSUInteger kTencentQueuedBytesLimit = 16000 * 2 * 16; // 16 秒 PCM
 
 // 发送背压不是录音格式问题：队列满说明上行太慢，不能报成“录音格式无效”。
 struct TencentBackpressure : std::exception {
@@ -518,7 +520,11 @@ void MSIMESetTencentVoiceTestEndSendDelay(NSTimeInterval seconds) { MSIMETencent
             });
             return;
         }
-        _tencentNextSend = now + std::chrono::milliseconds(200);
+        // 下一包锚在上一包的应发时刻，而不是本次真正开始的时刻：定时器晚到只平移一次、
+        // 不逐包累积；落后超过一包时从当前时刻重排，不连续补发。
+        const auto following = _tencentNextSend + std::chrono::milliseconds(200);
+        _tencentNextSend = following >= now - std::chrono::milliseconds(200)
+            ? following : now + std::chrono::milliseconds(200);
     }
     [_outbox removeObjectAtIndex:0];
     _sending = YES;
@@ -596,7 +602,9 @@ void MSIMESetTencentVoiceTestEndSendDelay(NSTimeInterval seconds) { MSIMETencent
         _started = YES; _result = [result copy];
         NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
         configuration.HTTPCookieStorage = nil; configuration.URLCredentialStorage = nil; configuration.URLCache = nil;
-        // No whole-session budget. The old 100 s one was sized for a 60 s recording, while MSIME-Windows streams for as long as the user records and bounds only individual network operations; a fixed session length cut dictation off while the user was still speaking. 腾讯云在静音期不下发任何帧，读超时不能按 30 秒算：这里放宽到覆盖 300 秒录音，握手和收尾各有自己的期限。豆包保持 30 秒。
+        // 不设整段会话预算：旧的 100 秒是按 60 秒录音定的，而 Windows 是录多久就流多久、只限制单次
+        // 网络操作，固定会话长度会在用户还在说话时切断听写。腾讯云在静音期不下发任何帧，读超时不能
+        // 按 30 秒算，这里放宽到覆盖 300 秒录音；握手和收尾各有自己的期限，豆包保持 30 秒。
         configuration.timeoutIntervalForRequest = _tencent ? 600 : 30;
         _session = [NSURLSession sessionWithConfiguration:configuration delegate:[MSIMEDoubaoSocketPolicy new] delegateQueue:nil];
         _socket = [_session webSocketTaskWithRequest:_request];
@@ -655,7 +663,7 @@ void MSIMESetTencentVoiceTestEndSendDelay(NSTimeInterval seconds) { MSIMETencent
                         msime::voice::kTencentASRChunkSamples);
                     if (!packet) throw std::invalid_argument("pcm");
                     _queuedBytes += packet.length;
-                    if (_queuedBytes > kDoubaoQueuedBytesLimit) throw TencentBackpressure();
+                    if (_queuedBytes > kTencentQueuedBytesLimit) throw TencentBackpressure();
                     [_outbox addObject:[[NSURLSessionWebSocketMessage alloc] initWithData:packet]];
                     offset += msime::voice::kTencentASRChunkSamples;
                 }
@@ -684,7 +692,8 @@ void MSIMESetTencentVoiceTestEndSendDelay(NSTimeInterval seconds) { MSIMETencent
                 NSData *packet = AudioFrame(_pending.data() + offset, kDoubaoChunkSamples, _sequence++, false);
                 if (!packet) throw std::invalid_argument("pcm");
                 _queuedBytes += packet.length;
-                if (_queuedBytes > kDoubaoQueuedBytesLimit) throw TencentBackpressure();
+                // 豆包保持原有分类，TencentBackpressure 只属于腾讯分支。
+                if (_queuedBytes > kDoubaoQueuedBytesLimit) throw std::invalid_argument("backpressure");
                 [_outbox addObject:[[NSURLSessionWebSocketMessage alloc] initWithData:packet]];
                 offset += kDoubaoChunkSamples;
             }

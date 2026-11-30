@@ -164,6 +164,8 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
     NSButton *_test, *_save, *_other;
     NSTextField *_status;
     BOOL _busy;
+    BOOL _saving;
+    BOOL _pendingClose;
     NSUInteger _generation;
 }
 
@@ -411,8 +413,20 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
     return YES;
 }
 
-// 和磁盘上的快照比较，判断关闭时有没有没保存的编辑。空 SecretKey 框表示「保留已保存值」，
-// 与保存语义一致。
+// 窗口里的编辑是否属于当前正在使用的腾讯服务。当前选的是别的服务时，关闭窗口不能自动保存：
+// 保存的语义是「切到腾讯并使用」，而 asr_model 是各服务共用的一格，自动写回会覆盖别人。
+- (BOOL)tencentSelected {
+    if (!_snapshot) return NO;
+    NSDictionary *preferences = [_snapshot[@"preferences"] isKindOfClass:NSDictionary.class]
+        ? _snapshot[@"preferences"] : @{};
+    NSDictionary *voice = [preferences[@"voice_input"] isKindOfClass:NSDictionary.class]
+        ? preferences[@"voice_input"] : @{};
+    return [VoiceText(voice[@"asr_provider"]) isEqual:@"tencent"];
+}
+
+// 和磁盘上的快照比较，判断关闭时有没有没保存的编辑。空的 SecretKey 框表示删除文档里已保存
+// 的腾讯 SecretKey（与保存语义一致）；模型只在当前服务就是腾讯时比较，别的服务的 asr_model
+// 不是腾讯的模型。
 - (BOOL)hasUnsavedEdits {
     if (!_snapshot) return NO;
     NSDictionary *preferences = [_snapshot[@"preferences"] isKindOfClass:NSDictionary.class]
@@ -423,24 +437,52 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
     NSString *storedSecretKey = [slots[@"tencent"] isKindOfClass:NSString.class] ? slots[@"tencent"] : @"";
     if (!storedSecretKey.length && [VoiceText(voice[@"asr_provider"]) isEqual:@"tencent"])
         storedSecretKey = VoiceText(voice[@"asr_token"]);
+    BOOL dirty = ![TrimmedVoiceText(_appID.stringValue) isEqual:VoiceText(voice[@"tencent_app_id"])]
+        || ![TrimmedVoiceText(_secretID.stringValue) isEqual:VoiceText(voice[@"tencent_secret_id"])]
+        || ![TrimmedVoiceText(_secretKey.stringValue) isEqual:TrimmedVoiceText(storedSecretKey)];
+    if (![self tencentSelected]) return dirty;
     NSString *storedModel = VoiceText(voice[@"asr_model"]);
     NSString *expectedModel = storedModel.length ? storedModel : msime::voice::MSIMETencentDefaultModel();
-    return ![TrimmedVoiceText(_appID.stringValue) isEqual:VoiceText(voice[@"tencent_app_id"])]
-        || ![TrimmedVoiceText(_secretID.stringValue) isEqual:VoiceText(voice[@"tencent_secret_id"])]
-        || ![TrimmedVoiceText(_secretKey.stringValue) isEqual:TrimmedVoiceText(storedSecretKey)]
-        || ![TrimmedVoiceText(_model.titleOfSelectedItem) isEqual:expectedModel];
+    return dirty || ![TrimmedVoiceText(_model.titleOfSelectedItem) isEqual:expectedModel];
 }
 
-// 关闭窗口时把有改动、且校验通过的编辑提交掉（与 AISettingsWindow 一致），不静默丢弃刚粘贴的
-// 三项凭据；校验不通过就留在窗口里把原因显示出来。
+- (BOOL)confirmDiscardWithReason:(NSString *)reason {
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"放弃未保存的修改？";
+    alert.informativeText = reason;
+    [alert addButtonWithTitle:@"放弃修改"];
+    [alert addButtonWithTitle:@"继续编辑"];
+    return [alert runModal] == NSAlertFirstButtonReturn;
+}
+
+// 当前服务就是腾讯时，关闭窗口把有改动、且校验通过的编辑提交掉，不静默丢弃刚粘贴的三项凭据；
+// 当前是别的服务时关闭不落盘，避免「看一眼腾讯窗口」就切换服务、覆盖原服务的模型。保存期间
+// 点关闭会等保存完成后再关，失败则留在窗口里显示原因；无法保存的修改要先明确放弃才能关。
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     (void)sender;
-    if (_busy || !_snapshot) return YES;
+    if (!_snapshot) return YES;
+    if (_busy) {
+        if (_saving) {
+            // 在途保存完成后再关；失败时回调会取消这次关闭请求。
+            _pendingClose = YES;
+        } else {
+            _status.stringValue = @"正在测试连接，请稍候再关闭。";
+            _status.textColor = NSColor.secondaryLabelColor;
+        }
+        return NO;
+    }
     if (![self hasUnsavedEdits]) return YES;
+    if (![self tencentSelected]) {
+        return [self confirmDiscardWithReason:
+            @"当前使用其他识别服务；关闭这个窗口会丢弃刚填写的腾讯云修改，不会切换识别服务。"];
+    }
     [self.window makeFirstResponder:nil];
-    if (![self fieldsAreValid]) return NO;
+    if (![self fieldsAreValid]) {
+        return [self confirmDiscardWithReason:@"当前的腾讯云设置无法保存，关闭会丢弃这些修改。"];
+    }
+    _pendingClose = YES;
     [self save:nil];
-    return YES;
+    return NO;
 }
 
 - (void)save:(id)sender {
@@ -459,6 +501,7 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
     NSDictionary *snapshot = _snapshot;
     NSUInteger generation = _generation;
     _busy = YES;
+    _saving = YES;
     _status.stringValue = @"正在保存…";
     _status.textColor = NSColor.secondaryLabelColor;
     [self updateControls];
@@ -470,6 +513,7 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
                 ? saved[@"preferences"][@"voice_input"] : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 MSIMETencentVoiceSettingsWindow *owner = weakSelf;
+                if (owner) owner->_saving = NO;
                 BOOL current = owner && owner->_generation == generation;
                 if (saved && voice) {
                     // 即使窗口在保存途中关闭，本机默认值和重载通知也要落地；否则共享文档
@@ -488,14 +532,21 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
                 }
                 if (!owner) return;
                 owner->_busy = NO;
-                if (!current) {
-                    if (owner.window.isVisible) [owner reload];
-                    return;
-                }
                 if (!saved || !voice) {
+                    owner->_pendingClose = NO;
                     owner->_status.stringValue = @"保存失败，修改尚未写入。";
                     owner->_status.textColor = NSColor.systemRedColor;
                     [owner updateControls];
+                    return;
+                }
+                if (owner->_pendingClose) {
+                    // 关闭请求在保存期间提出：写盘成功后再真正关窗，失败时上面会取消。
+                    owner->_pendingClose = NO;
+                    [owner.window close];
+                    return;
+                }
+                if (!current) {
+                    if (owner.window.isVisible) [owner reload];
                     return;
                 }
                 owner->_snapshot = saved;
