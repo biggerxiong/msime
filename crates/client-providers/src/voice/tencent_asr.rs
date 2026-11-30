@@ -332,9 +332,10 @@ pub fn decode_message(segments: &[Segment], message: &str) -> Result<DecodedMess
             next.resize_with(index + 1, Segment::default);
         }
         let current = &next[index];
-        // 稳态句不再接受迟到的中间结果；空的中间结果也不能把已有文字抹掉。
-        let update =
-            stable || (!current.stable && !(voice_text.is_empty() && !current.text.is_empty()));
+        // 稳态句不再接受迟到的中间结果；任何空文本也不能把已有文字抹掉，包括重复投递的
+        // `slice_type=2` 空稳态帧。
+        let keeps_existing = voice_text.is_empty() && !current.text.is_empty();
+        let update = !keeps_existing && (stable || !current.stable);
         if update {
             next[index] = Segment {
                 text: voice_text.to_owned(),
@@ -689,6 +690,10 @@ mod tests {
         // 稳态帧重复到达是幂等的。
         let repeated = decode_message(&stable.segments, &frame(0, "你好。", 2, false)).unwrap();
         assert_eq!(repeated.segments, stable.segments);
+        // 空的稳态帧也不能把已定稿的句子抹掉。
+        let empty_stable = decode_message(&stable.segments, &frame(0, "", 2, false)).unwrap();
+        assert_eq!(empty_stable.segments, stable.segments);
+        assert_eq!(empty_stable.text, "你好。");
 
         // 后到的第 1 句补在第二槽位，多句按 index 顺序拼接。
         let second = decode_message(&stable.segments, &frame(1, "世界", 1, false)).unwrap();

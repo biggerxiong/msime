@@ -2163,6 +2163,32 @@ fn tencent_voice_credentials_follow_the_signing_rules() {
 }
 
 #[test]
+fn tencent_fields_only_gate_saves_while_tencent_is_selected() {
+    // 别的宿主留下的旧值、或用户切走服务后没清掉的腾讯字段，不能让整份偏好读写失败：
+    // 读和写都要能继续，只有切回腾讯保存时才按规则拒绝。
+    let mut preferences = Preferences::default();
+    preferences.voice_input.asr_provider = "openai".into();
+    preferences.voice_input.tencent_app_id = "AKID1259220000".into();
+    preferences.voice_input.tencent_secret_id = "secret/id".into();
+    preferences.voice_input.asr_model = "bad model".into();
+    assert!(
+        preferences.validate().is_ok(),
+        "unselected Tencent leftovers must not invalidate the document"
+    );
+    let document = serde_json::to_string(&preferences).unwrap();
+    assert!(
+        serde_json::from_str::<Preferences>(&document).is_ok(),
+        "a document with stale Tencent values must still load while another provider is selected"
+    );
+    // 切回腾讯后同一份字段会被拦住，设置页的逐项预检会指出是哪一项。
+    preferences.voice_input.asr_provider = "tencent".into();
+    assert!(matches!(
+        preferences.validate(),
+        Err(PreferencesError::InvalidVoiceInput)
+    ));
+}
+
+#[test]
 fn local_recognition_stores_an_absolute_model_path_and_refuses_anything_else() {
     let with_path = |path: &str| Preferences {
         voice_input: VoiceInputPreferences {

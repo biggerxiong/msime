@@ -6078,11 +6078,12 @@ impl Preferences {
             || !POLISH_PROVIDERS.contains(&voice.polish_provider.as_str())
             || !valid_model_path(&voice.asr_model_path)
             || !valid_model_mirror(&voice.asr_model_mirror)
-            || !valid_tencent_app_id(&voice.tencent_app_id, true)
-            || !valid_tencent_secret_id(&voice.tencent_secret_id, true)
-            // 腾讯的 SecretKey 与模型只在选中腾讯时校验；空值仍可逐项保存，由运行时报告配置不完整。
+            // 腾讯的四项只在选中腾讯时校验。没人选的旧值或别的宿主留下的值不能让整份文档
+            // 读写失败；切回腾讯时由设置页的逐项预检和这里一起拦住。
             || (voice.asr_provider == "tencent"
-                && (!valid_tencent_secret_key(&voice.asr_token, true)
+                && (!valid_tencent_app_id(&voice.tencent_app_id, true)
+                    || !valid_tencent_secret_id(&voice.tencent_secret_id, true)
+                    || !valid_tencent_secret_key(&voice.asr_token, true)
                     || voice
                         .asr_tokens
                         .get("tencent")
