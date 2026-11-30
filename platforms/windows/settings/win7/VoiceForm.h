@@ -219,7 +219,9 @@ public:
       if (!dirty_.count(field_id(std::string(prefix) + "_token"))) continue;
       // 和 Server 的 ProviderToken.h / WinUI 的 write_voice_token 相同：写平坦值和该服务的规范分槽，
       // 清掉全部大小写别名；清空时两处一起删，不会留下旧分槽让 Server 继续读到旧密钥。
-      const auto provider = saved_.value(std::string(prefix) + "_provider", std::string{});
+      const bool asr = std::string_view(prefix) == "asr";
+      const auto provider = selected_provider(asr ? asr_provider : polish_provider,
+                                               asr ? asr_ : polish_);
       const auto edit = voice::asr_token_edit(
           control_text::wide(provider),
           control_text::wide(text(field_id(std::string(prefix) + "_token"))),
