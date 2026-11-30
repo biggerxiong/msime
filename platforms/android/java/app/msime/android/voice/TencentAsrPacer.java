@@ -8,10 +8,17 @@ package app.msime.android;
  * 从当前时刻重排，不把多包连在一起突发。语义与鸿蒙 {@code TencentAsrPacer} 一致。
  */
 final class TencentAsrPacer {
+    private boolean started;
     private long nextSendNanos;
 
     void reset(long nowNanos) {
+        started = true;
         nextSendNanos = nowNanos;
+    }
+
+    /** 是否已经排过第一包；不要用纳秒时钟的 0 当未初始化哨兵。 */
+    boolean started() {
+        return started;
     }
 
     long nextSendNanos() {

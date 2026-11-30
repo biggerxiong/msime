@@ -51,6 +51,7 @@ public final class DoubaoStreamSessionSmoke {
         tencentMergesShortReadsIntoFullChunks();
         tencentSendsOnlyEvenTailPackets();
         tencentPacerAnchorsToScheduledTime();
+        tencentPacingDoesNotAccumulateSendLatency();
         tencentStopBeforeHandshakeEndsEmptyQuickly();
         tencentEmptyCaptureDoesNotSendEnd();
         System.out.println("DoubaoStreamSessionSmoke passed");
@@ -681,6 +682,26 @@ public final class DoubaoStreamSessionSmoke {
             "落后超过一包时从完成时刻重排");
     }
 
+    /** 发送耗时不能逐帧累积：锚应发时刻时 4 帧约 600 ms，锚完成时刻则约 1050 ms。 */
+    private static void tencentPacingDoesNotAccumulateSendLatency() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.chunkBytes = TencentAsrCodec.CHUNK_BYTES;
+        harness.limit = TencentAsrCodec.CHUNK_BYTES * 4L;
+        harness.connection.binarySendDelayMillis = 150;
+        harness.server.push(text("HANDSHAKE"));
+        harness.onRead = index -> {
+            if (index == 4) harness.stopped.set(true);
+        };
+        harness.connection.onTextEnd = () -> harness.server.push(text("FINAL"));
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        check(outcome.failure() == null && "最终".equals(outcome.text()), "慢网下仍能拿到最终结果");
+        List<Long> times = harness.connection.binarySendNanos;
+        check(times.size() >= 4, "四帧都要发出去");
+        long spanMillis = (times.get(3) - times.get(0)) / 1_000_000L;
+        check(spanMillis < 850, "发送耗时不能逐帧累积（旧实现约 1050ms，新实现约 600ms）");
+        check(spanMillis > 450, "仍要按约 200ms 一帧排期");
+    }
+
     /** 握手没到就松手：立即按空结果收尾，不等满握手期限，也不发空 end。 */
     private static void tencentStopBeforeHandshakeEndsEmptyQuickly() throws Exception {
         Harness harness = Harness.tencent();
@@ -869,6 +890,9 @@ public final class DoubaoStreamSessionSmoke {
         final CountDownLatch pong = new CountDownLatch(1);
         final AtomicReference<String> pongPayload = new AtomicReference<>();
         final List<Sent> sends = new CopyOnWriteArrayList<>();
+        final List<Long> binarySendNanos = new CopyOnWriteArrayList<>();
+        /** 模拟慢网：二进制帧发送前先等这么久。 */
+        volatile long binarySendDelayMillis;
         volatile Runnable onLastAudio = () -> { };
         volatile Runnable onTextEnd = () -> { };
         volatile boolean failWrites;
@@ -882,6 +906,15 @@ public final class DoubaoStreamSessionSmoke {
 
         @Override public synchronized void send(int opcode, byte[] payload) throws IOException {
             if (aborted || failWrites) throw new IOException("synthetic closed connection");
+            if (opcode == WebSocketFrames.OPCODE_BINARY && binarySendDelayMillis > 0) {
+                try {
+                    Thread.sleep(binarySendDelayMillis);
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("synthetic interrupted send");
+                }
+            }
+            if (opcode == WebSocketFrames.OPCODE_BINARY) binarySendNanos.add(System.nanoTime());
             sends.add(new Sent(opcode, payload.clone()));
             if (opcode == WebSocketFrames.OPCODE_PONG) {
                 pongPayload.set(new String(payload, StandardCharsets.UTF_8));

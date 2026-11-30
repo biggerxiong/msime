@@ -350,7 +350,7 @@ final class DoubaoStreamSession {
      */
     private void sendRawChunk(byte[] chunk, int length) throws IOException {
         long now = System.nanoTime();
-        if (pacer.nextSendNanos() == 0) pacer.reset(now);
+        if (!pacer.started()) pacer.reset(now);
         if (!awaitUntil(pacer.nextSendNanos())) throw new InterruptedIOException("session ended");
         connection.send(WebSocketFrames.OPCODE_BINARY, Arrays.copyOf(chunk, length));
         long duration = (long) length * 1_000_000_000L / BYTES_PER_SECOND;
