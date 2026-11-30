@@ -1,4 +1,5 @@
 #include "VoiceSessionPolicy.h"
+#include "VoiceSendPacing.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -207,6 +208,22 @@ int main() {
     REQUIRE(voice_no_speech_message == "未识别到语音，请重试");
     // 润色等 30 秒，与 macOS 相同；共享层默认的 3 秒等不到 chat completion。
     REQUIRE(voice_polish_timeout_ms == 30000);
+
+    // 腾讯云发送节拍锚在应发时刻：完成延迟不逐包累积，落后超过一包才从当前时刻重排。
+    using Clock = std::chrono::steady_clock;
+    constexpr auto kInterval = std::chrono::milliseconds(200);
+    const auto origin = Clock::time_point{};
+    const auto scheduled = origin + std::chrono::milliseconds(1000);
+    const auto following = tencent_next_send(scheduled, scheduled + std::chrono::milliseconds(5), kInterval);
+    REQUIRE(following == scheduled + kInterval);
+    // 连续每包完成晚 5 ms，计划时刻仍只按 200 ms 递增。
+    const auto again = tencent_next_send(following, following - kInterval + std::chrono::milliseconds(5), kInterval);
+    REQUIRE(again == scheduled + 2 * kInterval);
+    // 完成正好晚一包：立即追平，但下一包仍按计划时刻。
+    REQUIRE(tencent_next_send(scheduled, scheduled + kInterval, kInterval) == scheduled + kInterval);
+    // 落后超过一包：从完成时刻重排，不连续补发。
+    const auto late_completion = scheduled + 3 * kInterval;
+    REQUIRE(tencent_next_send(scheduled, late_completion, kInterval) == late_completion + kInterval);
 
     // Space lock shows the confirm and cancel buttons on a native recording only.
     REQUIRE(voice_lock_shows_actions(true, false));

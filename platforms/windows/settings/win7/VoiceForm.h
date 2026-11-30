@@ -45,7 +45,7 @@ public:
     combo(commit, L"识别结果提交方式"); for (const auto title : {L"输入法会话", L"系统按键", L"剪贴板粘贴"}) option(commit, title);
     // 语音标点（voice_input.punctuation_mode）：所有识别服务和润色结果上屏前处理一次；「豆包自动标点」只决定豆包请求要不要标点。
     combo(voice_punctuation, L"语音标点"); for (const auto title : {L"智能添加", L"省略句末标点", L"省略所有标点", L"空格代替标点"}) option(voice_punctuation, title);
-    note(L"语音标点对所有识别服务和 AI 润色后的结果生效；「豆包自动标点」只对豆包生效。", 56);
+    note(L"语音标点对所有识别服务和 AI 润色后的结果生效；识别服务自己的标点开关只影响它发出的请求（豆包「豆包自动标点」、腾讯云「保留句末句号」）。", 56);
     combo(asr_provider, L"识别服务"); option(asr_provider, L"正在读取服务列表…");
     combo(polish_provider, L"文本润色服务"); option(polish_provider, L"正在读取服务列表…");
     combo(auth_mode, L"豆包鉴权方式"); option(auth_mode, L"新版 API Key"); option(auth_mode, L"旧版 App ID + Access Token");

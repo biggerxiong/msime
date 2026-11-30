@@ -83,6 +83,9 @@ int main() {
       [&](HWND, const wchar_t* title, const wchar_t* message) { assert(std::wstring_view(title) == L"本地语音模型" && message && *message); return allow; },
       [&](HWND) { return std::make_optional(directory / L"models/custom"); }, {}, {}, {}, {}, {}, {}, {}, transport);
     assert(window.open_route("settings:voice") && window.create(GetModuleHandleW(nullptr)));
+    // 兼容设置宿主只在 run() 里 ShowWindow；测试直接驱动窗口时必须自己显示，否则子控件
+    // IsWindowVisible 恒为 FALSE，腾讯两行的可见性和收起后的行位移断言都会误判。
+    ShowWindow(window.handle(), SW_SHOWNOACTIVATE);
     const auto host = window.handle(), body = GetDlgItem(host,page_body), selector = GetDlgItem(host,page_selector);
     const auto control = [&](int id) { const auto value = GetDlgItem(body,id); assert(value); return value; };
     // 目录在后台读取时页面先显示占位项，创建窗口不会等待服务目录返回。

@@ -1,5 +1,6 @@
 #include "DoubaoAsrClient.h"
 #include "DoubaoTranscript.h"
+#include "VoiceSendPacing.h"
 #include "../../../../shared/voice/DoubaoAuth.h"
 #include "../../../../shared/voice/TencentAsrProtocol.h"
 #include "msime_client.h"
@@ -816,7 +817,8 @@ void DoubaoAsrClient::RunTencent()
                 std::lock_guard<std::mutex> lock(mutex_);
                 pending_bytes_ -= kPcmChunkBytes;
             }
-            next_send = std::chrono::steady_clock::now() + kChunkInterval;
+            next_send = msime::windows::tencent_next_send(
+                next_send, std::chrono::steady_clock::now(), kChunkInterval);
         }
         if (tencent_abort_.load())
             break;
@@ -838,7 +840,8 @@ void DoubaoAsrClient::RunTencent()
                 pending_bytes_ -= pending.size();
             }
             pending.clear();
-            next_send = std::chrono::steady_clock::now() + kChunkInterval;
+            next_send = msime::windows::tencent_next_send(
+                next_send, std::chrono::steady_clock::now(), kChunkInterval);
         }
         // end 帧写出期间到达的 final 先扣住；只有写成功后才交出，写失败时连同扣住的文字一起丢掉。
         {
