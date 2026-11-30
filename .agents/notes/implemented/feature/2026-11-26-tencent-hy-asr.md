@@ -138,3 +138,5 @@ review 发现两处未编译/未运行范围里的确定问题，以及一处鸿
 - **规范**：本轮改动过的英文注释改成中文（`VoicePolish.swift`、`FeatureSettingsViews.swift`、`ProviderPickerView.swift`、`DoubaoVoiceRequest.mm`）；删掉 macOS 回退页里只写不读的 `_tencentRetained`；鸿蒙适配测试里两处按当前工作目录读源码的路径改成 `__dirname` 相对路径。
 
 本轮验证：Harmony `tsc` + 68 个 TS 测试全过（含新增的节拍与外链用例）、`test-harmony-arkts-subset.py` 74 个宿主源通过、Windows 便携测试 160 项通过（含新增的就地校验断言）、Win7 兼容设置同源源码 MinGW 语法检查通过、`cargo fmt --check` 与 `export_voice_provider_catalog -- --check` 通过。仍未验证：Linux `cargo test -p msime-desktop` 与 ctest 容器、WinUI MSVC 编译、HAP、真实腾讯云账号与麦克风、六端装机与界面截图。
+
+第二轮 review 补充：节拍修复只保证「平均 1 倍速」，不等于慢网络也能用——单包 `socket.send` 耗时稳定在 200 ms 以内、握手不超过约 10 秒时才不会撞上 10 秒本机队列上限；单包超过约 250 ms 或反复卡顿仍会以「音频队列已满（错误码 10）」结束，这类失败文案像服务端错误，已记为已知边界。握手期间积累的音频在 1 倍速下不会排空（最多被 10 秒上限兜住），识别结果会永久滞后握手时长。这些都需要在真实账号下按长录音验收后再决定是否调整上限或失败文案。
