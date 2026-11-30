@@ -131,10 +131,10 @@ review 发现了首轮验证没有覆盖的问题，本轮按平台修复，仍�
 review 发现两处未编译/未运行范围里的确定问题，以及一处鸿蒙时序缺陷；本轮修复并补了测试：
 
 - **Win7 设置页编译错误**：`settings/win7/VoiceForm.h` 的令牌框把 `std::wstring` 传给了只接受 `std::string_view` 的 `control_text::wide`，Win7 兼容设置宿主编译不过。改为直接 `effective_token(...).c_str()`；本机用 MinGW `-fsyntax-only` 复核 `SettingsWindow.cpp` 与 `tests/ui/windows7_voice.cpp` 通过。
-- **Linux 设置应用新测试必失败**：`saving_other_voice_entries_keeps_tencent_private_fields_in_place` 断言分槽里的腾讯条目保存后逐字不变，但 `place_voice_entries` 按既有布局会删掉分槽条目的 `provider`（读取时再补回），断言改为比较去掉 `provider` 的期望；笔记与 Linux README 的措辞同步写明「三项凭据与手写附加字段保留，分槽条目的 `provider` 按布局规范化」。
-- **鸿蒙长录音会整段失败**：`TencentAsrPacer` 原来从发送完成时刻起算下一包（`now + 200 ms`），而采集恒为 1 倍速，发送平均慢于实时，积压单调增长；发满 10 秒上限就 `fail` 掉整个会话。改为锚在上一包的应发时刻，落后一个包内允许追平、超过一个包从当前时刻重排（最多提前一包，不突发）；`tencent-asr.test.ts` 用假时钟钉住「完成延迟不累积」「晚于应发时刻立即追平」「落后超过一个包不补发」。
+- **Linux 设置应用新测试必失败**：`saving_other_voice_entries_keeps_tencent_private_fields_in_place` 断言分槽里的腾讯条目保存后逐字不变，但 `place_voice_entries` 按既有布局会删掉分槽条目的 `provider`（读取时再补回），断言改为比较去掉 `provider` 的期望；本笔记的措辞同步写明「三项凭据与手写附加字段保留，分槽条目的 `provider` 按布局规范化」（Linux README 原文写的是「原样保留三项凭据和私有字段」，已经准确，未改）。
+- **鸿蒙长录音会整段失败**：`TencentAsrPacer` 原来从发送完成时刻起算下一包（`now + 200 ms`），而采集恒为 1 倍速，发送平均慢于实时，积压单调增长；发满 10 秒上限就 `fail` 掉整个会话。改为锚在上一包的应发时刻，落后一个包内允许追平、超过一个包从当前时刻重排（最多提前一包，不突发）；握手到达时再 `pacer.reset(now)` 一次，避免把积压和第一包挤在一起；`tencent-asr.test.ts` 用假时钟钉住「完成延迟不累积」「晚于应发时刻立即追平」「落后超过一个包不补发」。
 - **鸿蒙面板外链跳转丢失**：腾讯面板打开期间到达的页面跳转原来只触发未保存确认、跳转本身永久丢失；改为先记下 `pendingLink`，面板关闭（确认放弃或本来没有改动）时补上，`tencent-voice-panel-adapter.test.ts` 增加对应用例。
-- **Windows WinUI 保存回滚**：AppID/SecretID 已有就地校验，但腾讯 SecretKey（令牌框）和模型（自定义模型框）没有；这两项非法时共享层会拒绝整份保存，页面重读回滚会把刚粘贴的值丢掉。`VoiceSettings.h` 新增与共享层同规则的 `tencent_secret_key_saveable` / `tencent_model_saveable` 并接到令牌框与模型框，`tests/ui/voice_settings.cpp` 增加断言。
+- **Windows WinUI 保存回滚**：AppID/SecretID 已有就地校验，但腾讯 SecretKey（令牌框）和模型（自定义模型框）没有；这两项非法时共享层会拒绝整份保存，页面重读回滚会把刚粘贴的值丢掉。`VoiceSettings.h` 新增与共享层同规则的 `tencent_secret_key_saveable` / `tencent_model_saveable` 并接到令牌框与模型框（Win7 的保存前检查也补上模型）；这四个腾讯校验器的裁剪改用与 Rust `str::trim` 相同的 Unicode White_Space 集合（JS 的 trim 含 BOM、不含 U+0085，会让 BOM 通过设置页校验却被共享层拒绝，重新打开回滚丢内容的路径），`tests/ui/voice_settings.cpp` 增加断言，含 BOM 与 U+0085。
 - **规范**：本轮改动过的英文注释改成中文（`VoicePolish.swift`、`FeatureSettingsViews.swift`、`ProviderPickerView.swift`、`DoubaoVoiceRequest.mm`）；删掉 macOS 回退页里只写不读的 `_tencentRetained`；鸿蒙适配测试里两处按当前工作目录读源码的路径改成 `__dirname` 相对路径。
 
 本轮验证：Harmony `tsc` + 68 个 TS 测试全过（含新增的节拍与外链用例）、`test-harmony-arkts-subset.py` 74 个宿主源通过、Windows 便携测试 160 项通过（含新增的就地校验断言）、Win7 兼容设置同源源码 MinGW 语法检查通过、`cargo fmt --check` 与 `export_voice_provider_catalog -- --check` 通过。仍未验证：Linux `cargo test -p msime-desktop` 与 ctest 容器、WinUI MSVC 编译、HAP、真实腾讯云账号与麦克风、六端装机与界面截图。
