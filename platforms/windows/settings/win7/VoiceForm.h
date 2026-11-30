@@ -54,9 +54,12 @@ public:
     combo(prompt_id, L"文本润色方案"); for (const auto& item : voice::polish_presets) { prompt_ids_.push_back(item.id); option(prompt_id, item.name); }
     for (const auto& item : voice::polish_custom_slots) { prompt_ids_.push_back(item.value); option(prompt_id, item.label); }
     for (const auto& field : texts()) {
+      // 记下腾讯两行（标签+输入框）在固定布局里占的整段高度，设置窗口收起它们时据此扣掉页面高度。
+      if (field.id == tencent_app_id) tencent_block_start_ = top;
       labels_[field.id] = note(field.title); const auto control = add(field.id, L"EDIT", L"", WS_TABSTOP | WS_BORDER |
           (field.multiline ? ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL : ES_AUTOHSCROLL) | (field.secret ? ES_PASSWORD : 0), field.multiline ? 130 : 28);
       SendMessageW(control, EM_SETLIMITTEXT, field.multiline ? 16384 : field.secret ? 16384 : 4096, 0);
+      if (field.id == tencent_secret_id) tencent_block_end_ = top;
     }
     button(show_secrets, L"显示密钥"); button(save, L"保存语音设置");
     button(test_asr, L"测试识别配置（发送合成静音）"); button(test_polish, L"测试润色配置（发送合成文字）");
@@ -64,6 +67,17 @@ public:
     combo(devices, L"麦克风"); option(devices, L"尚未读取麦克风列表"); select(devices, 0); button(device_refresh, L"刷新麦克风列表");
     add(device_status, L"STATIC", L"尚未读取麦克风列表，请点击“刷新麦克风列表”。", SS_LEFT, 56); button(models_open, L"管理本地识别模型");
     catalog_loading_ = true; enable(false); return top;
+  }
+  // 腾讯 AppID、SecretID 两行的标签和输入框（标签、输入框、标签、输入框）：设置窗口据此把它们登记成
+  // 「只在腾讯服务时出现」的条件行，收起时页面高度和后面的行一起扣掉，固定布局不留空白。
+  std::array<HWND, 4> tencent_rows() const {
+    return {labels_.count(tencent_app_id) ? labels_.at(tencent_app_id) : nullptr, get(tencent_app_id),
+            labels_.count(tencent_secret_id) ? labels_.at(tencent_secret_id) : nullptr,
+            get(tencent_secret_id)};
+  }
+  // 腾讯两行在页面里整段占的高度（含行间距），尚未创建时为 0。
+  int tencent_rows_block() const {
+    return tencent_block_end_ > tencent_block_start_ ? tencent_block_end_ - tencent_block_start_ : 0;
   }
   void catalog(const Json& response) {
     asr_.clear(); polish_.clear(); endpoints_.clear();
@@ -100,6 +114,9 @@ public:
     if (loaded_ && saved_ == *value) return;
     saved_ = *value; loaded_ = true; updating_ = true; dirty_.clear();
     for (const auto& field : texts()) SetWindowTextW(get(field.id), control_text::wide(saved_.value(field.key, std::string{})).c_str());
+    // 令牌输入框显示 Server 实际会用的值：当前服务的同名分槽优先（服务 id 大小写不敏感），没有字符串分槽才看平坦值。
+    SetWindowTextW(get(asr_token), control_text::wide(effective_token("asr")).c_str());
+    SetWindowTextW(get(polish_token), control_text::wide(effective_token("polish")).c_str());
     for (const auto& field : booleans()) SendMessageW(get(field.id), BM_SETCHECK, saved_.value(field.key, false) ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(get(polish_enabled), BM_SETCHECK, saved_.value("polish_enabled", false) || saved_.value("polish_text", false) ? BST_CHECKED : BST_UNCHECKED, 0);
     choose_catalog_entries();
@@ -121,7 +138,10 @@ public:
     for (const auto& item : controls_) EnableWindow(item.second, ready);
     const bool capture_ready = ready && devices_loaded_ && !devices_.empty();
     EnableWindow(get(asr_provider), ready && catalog_ok_ && !catalog_loading_); EnableWindow(get(polish_provider), ready && catalog_ok_ && !catalog_loading_);
-    const auto provider = selected_provider(asr_provider, asr_); const bool doubao = provider == "doubao", tencent = provider == "tencent", cloud = !provider.empty() && provider != "local" && provider != "system";
+    const auto provider = selected_provider(asr_provider, asr_);
+    const bool doubao = provider == "doubao";
+    const bool tencent = voice::is_tencent_asr(control_text::wide(provider));
+    const bool cloud = !provider.empty() && provider != "local" && provider != "system";
     // 腾讯云的地址由共享层固定并签名，Win7 上禁用地址输入；自己的 AppID、SecretID 只在腾讯时可用。
     for (const auto id : {asr_model, asr_token, test_asr}) EnableWindow(get(id), ready && cloud);
     EnableWindow(get(asr_endpoint), ready && cloud && !tencent);
@@ -129,7 +149,7 @@ public:
     for (const auto id : {punc, itn}) EnableWindow(get(id), ready && (doubao || tencent));
     for (const auto id : {tencent_app_id, tencent_secret_id}) {
       EnableWindow(get(id), ready && tencent);
-      // Win7 的固定行布局不能在运行时重排：非腾讯时隐藏这两行，保持原有可见内容。
+      // 非腾讯时隐藏这两行；设置窗口把它们登记成条件行，收起时页面高度和后面的行一起扣掉。
       ShowWindow(get(id), tencent ? SW_SHOW : SW_HIDE);
       if (labels_.count(id)) ShowWindow(labels_[id], tencent ? SW_SHOW : SW_HIDE);
     }
@@ -197,8 +217,18 @@ public:
     if (dirty_.count(hold_key)) for (const auto& item : voice::hold_key_patch(key)) patch[control_text::utf8(item.first).value()] = item.second;
     for (const auto* prefix : {"asr", "polish"}) {
       if (!dirty_.count(field_id(std::string(prefix) + "_token"))) continue;
-      const auto provider = saved_.value(std::string(prefix) + "_provider", std::string{}); auto tokens = saved_.value(std::string(prefix) + "_tokens", Json::object());
-      const auto token = text(field_id(std::string(prefix) + "_token")); if (!provider.empty()) { if (token.empty()) tokens.erase(provider); else tokens[provider] = token; } patch[std::string(prefix) + "_tokens"] = std::move(tokens);
+      // 和 Server 的 ProviderToken.h / WinUI 的 write_voice_token 相同：写平坦值和该服务的规范分槽，
+      // 清掉全部大小写别名；清空时两处一起删，不会留下旧分槽让 Server 继续读到旧密钥。
+      const auto provider = saved_.value(std::string(prefix) + "_provider", std::string{});
+      const auto edit = voice::asr_token_edit(
+          control_text::wide(provider),
+          control_text::wide(text(field_id(std::string(prefix) + "_token"))),
+          token_slots(prefix));
+      auto tokens = saved_.value(std::string(prefix) + "_tokens", Json::object());
+      if (!tokens.is_object()) tokens = Json::object();
+      for (const auto& key : edit.remove_slots) tokens.erase(control_text::utf8(key).value());
+      if (edit.write_slot && !provider.empty()) tokens[provider] = control_text::utf8(edit.flat).value();
+      patch[std::string(prefix) + "_tokens"] = std::move(tokens);
     }
     for (const auto& item : patch.items()) if (!saved_.contains(item.key()) || saved_.at(item.key()) != item.value()) result.changes.push_back({{"voice_input", item.key()}, item.value()});
     return result;
@@ -253,18 +283,51 @@ private:
     select(stream_endpoint, 0); for (size_t current = 0; current < endpoints_.size(); ++current)
       if (endpoints_[current].at("endpoint") == saved_.value("asr_endpoint", std::string{})) select(stream_endpoint, static_cast<int>(current + 1));
   }
-  void choose_provider(int id, const std::vector<Json>& table, const std::string& provider) { select(id, -1); for (size_t index = 0; index < table.size(); ++index) if (table[index].at("id") == provider) select(id, static_cast<int>(index)); }
+  // 服务 id 与 Server、WinUI 一样大小写不敏感：存成 "Tencent" 也能选中目录里的腾讯项。
+  void choose_provider(int id, const std::vector<Json>& table, const std::string& provider) {
+    select(id, -1);
+    const auto wanted = control_text::wide(provider);
+    for (size_t index = 0; index < table.size(); ++index)
+      if (voice::same_provider_id(control_text::wide(table[index].at("id").get<std::string>()), wanted))
+        select(id, static_cast<int>(index));
+  }
+  // 保存里 `asr_tokens` / `polish_tokens` 的全部分槽；筛选、排序和跳过非字符串由 VoiceSettings.h 的纯策略完成。
+  std::vector<voice::AsrTokenSlotEntry> token_slots(std::string_view prefix) const {
+    std::vector<voice::AsrTokenSlotEntry> slots;
+    const auto found = saved_.find(std::string(prefix) + "_tokens");
+    if (found == saved_.end() || !found->is_object()) return slots;
+    for (const auto& entry : found->items()) {
+      voice::AsrTokenSlotEntry slot;
+      slot.key = control_text::wide(entry.key());
+      slot.string_value = entry.value().is_string();
+      if (slot.string_value) slot.value = control_text::wide(entry.value().get<std::string>());
+      slots.push_back(std::move(slot));
+    }
+    return slots;
+  }
+  std::string saved_text(std::string_view key) const {
+    const auto found = saved_.find(std::string(key));
+    return found != saved_.end() && found->is_string() ? found->get<std::string>() : std::string{};
+  }
+  // 与 Server 的 ProviderToken.h 相同：当前服务的同名分槽优先（服务 id 大小写不敏感），命中即不回退平坦值。
+  std::wstring effective_token(std::string_view prefix) const {
+    const auto provider = saved_text(std::string(prefix) + "_provider");
+    const auto flat = saved_text(std::string(prefix) + "_token");
+    return voice::effective_asr_token(control_text::wide(provider), control_text::wide(flat),
+                                      token_slots(prefix));
+  }
   void update_token_label() {
     if (!loaded_ || !catalog_ok_ || !labels_.count(asr_token)) return;
-    // 旧标签对豆包和其他服务保持原样；只有腾讯云把同一槽位标成 SecretKey。
+    // 旧标签对豆包和其他服务保持原样；只有腾讯云把同一槽位标成 SecretKey。服务 id 与 Server 一样大小写不敏感。
     const auto provider = selected_provider(asr_provider, asr_);
-    SetWindowTextW(labels_[asr_token], provider == "tencent" ? L"SecretKey"
-                                                             : L"识别服务 API Key / Access Token");
+    const bool tencent = voice::is_tencent_asr(control_text::wide(provider));
+    SetWindowTextW(labels_[asr_token], tencent ? L"SecretKey"
+                                               : L"识别服务 API Key / Access Token");
     // 这个开关 true 会保留句末句号；关闭才请求腾讯云过滤。
-    SetWindowTextW(get(punc), provider == "tencent" ? L"保留句末句号" : L"豆包自动标点");
-    SetWindowTextW(get(itn), provider == "tencent" ? L"数字格式化" : L"豆包数字规范化");
+    SetWindowTextW(get(punc), tencent ? L"保留句末句号" : L"豆包自动标点");
+    SetWindowTextW(get(itn), tencent ? L"数字格式化" : L"豆包数字规范化");
     // 腾讯云的说明放在控制项旁的「?」里；豆包和其他服务不显示这个按钮，旧界面不变。
-    if (provider == "tencent") {
+    if (tencent) {
       if (!punc_help_) {
         punc_help_ = std::make_unique<InfoTip>(
             GetParent(get(punc)), punc_help,
@@ -303,6 +366,7 @@ private:
   }
   Json configuration(bool asr) const {
     const std::string prefix = asr ? "asr" : "polish"; const auto provider = selected_provider(asr ? asr_provider : polish_provider, asr ? asr_ : polish_);
+    const bool tencent = asr && voice::is_tencent_asr(control_text::wide(provider));
     Json config{{"provider",provider}, {"endpoint",text(field_id(prefix + "_endpoint"))}, {"model",text(field_id(prefix + "_model"))}, {"token",text(field_id(prefix + "_token"))}};
     for (const auto& entry : asr ? asr_ : polish_) if (entry.at("id") == provider) for (const auto* key : {"endpoint","model"})
       if (msime::settings::js_trim(control_text::wide(config.at(key).get<std::string>())).empty()) config[key] = entry.value(key, std::string{});
@@ -312,10 +376,10 @@ private:
       for (const auto& item : {std::pair<int,const char*>{punc,"doubao_enable_punc"},{itn,"doubao_enable_itn"},{ddc,"doubao_enable_ddc"}}) config[item.second] = checked(item.first);
       config["doubao_boosting_table_id"] = text(boosting);
     }
-    if (asr && provider == "tencent") {
+    if (tencent) {
       // 腾讯云只读自己的字段，地址固定为目录基地址，绝不使用上次保存的其他服务地址。
       std::string endpoint = control_text::utf8(voice::tencent_default_endpoint).value();
-      for (const auto& entry : asr_) if (entry.at("id") == "tencent") endpoint = entry.value("endpoint", endpoint);
+      for (const auto& entry : asr_) if (voice::is_tencent_asr(control_text::wide(entry.value("id", std::string{})))) endpoint = entry.value("endpoint", endpoint);
       config["endpoint"] = endpoint;
       config["tencent_app_id"] = text(tencent_app_id);
       config["tencent_secret_id"] = text(tencent_secret_id);
@@ -326,12 +390,17 @@ private:
   }
   bool preflight(bool asr) const {
     const auto config = configuration(asr); const auto provider = config.at("provider").get<std::string>(); if (asr && (provider == "local" || provider == "system")) return true;
-    const auto endpoint = config.at("endpoint").get<std::string>(); const bool websocket = asr && (provider == "doubao" || provider == "tencent");
+    const bool tencent = asr && voice::is_tencent_asr(control_text::wide(provider));
+    const auto endpoint = config.at("endpoint").get<std::string>(); const bool websocket = asr && (provider == "doubao" || tencent);
     const auto accepted = theme_data::value(theme_data::response(msime_client_voice_endpoint_issue(reinterpret_cast<const uint8_t*>(endpoint.data()), endpoint.size(), websocket)));
     if (!accepted || !accepted->value("accepted", false)) return false;
+    // 腾讯的 AppID / SecretID 与共享层的保存校验同一套规则：就地拦住，免得整份设置保存被偏好库拒绝后重读。
+    if (tencent && (!voice::tencent_app_id_saveable(control_text::wide(text(tencent_app_id))) ||
+                    !voice::tencent_secret_id_saveable(control_text::wide(text(tencent_secret_id)))))
+      return false;
     std::vector<std::string> credentials{config.at("token").get<std::string>()};
     if (asr && provider == "doubao") credentials.push_back(text(asr_app_key));
-    if (asr && provider == "tencent") { credentials.push_back(text(tencent_app_id)); credentials.push_back(text(tencent_secret_id)); }
+    if (tencent) { credentials.push_back(text(tencent_app_id)); credentials.push_back(text(tencent_secret_id)); }
     for (const auto& token : credentials) {
       const auto valid = theme_data::value(theme_data::response(msime_client_voice_credential_issue(reinterpret_cast<const uint8_t*>(provider.data()), provider.size(), reinterpret_cast<const uint8_t*>(token.data()), token.size())));
       if (!valid || !valid->value("accepted", false)) return false;
@@ -349,6 +418,7 @@ private:
     }
   }
   std::set<int> dirty_; std::map<int,HWND> controls_; std::map<int,HWND> labels_; std::unique_ptr<InfoTip> punc_help_; Json saved_; std::vector<Json> asr_, polish_, endpoints_, devices_; std::vector<std::wstring_view> prompt_ids_;
+  int tencent_block_start_ = 0, tencent_block_end_ = 0;
   bool loaded_ = false, enabled_ = false, updating_ = false, catalog_ok_ = false, catalog_loading_ = false, secrets_ = false, devices_loaded_ = false;
 };
 } // namespace msime::settings::win7

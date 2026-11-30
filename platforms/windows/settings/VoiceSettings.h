@@ -119,6 +119,39 @@ inline bool is_tencent_asr(std::wstring_view provider) {
   return same_provider_id(provider, L"tencent");
 }
 
+// 腾讯云 AppID 的可保存性：与共享层 `valid_tencent_app_id` 相同，先 `trim`，空值允许逐项保存，
+// 非空时是最多 64 字节的 ASCII 数字。设置页用它就地拦住非法输入，免得整份设置保存被偏好库拒绝后回滚。
+inline bool tencent_app_id_saveable(std::wstring_view value) {
+  const auto trimmed = js_trim(value);
+  if (trimmed.empty())
+    return true;
+  if (trimmed.size() > 64)
+    return false;
+  for (const wchar_t character : trimmed)
+    if (character < L'0' || character > L'9')
+      return false;
+  return true;
+}
+
+// 腾讯云 SecretID 的可保存性：与共享层 `valid_tencent_secret_id` 相同，先 `trim`，空值允许逐项保存，
+// 非空时是最多 256 字节的 ASCII 字母数字、下划线或短横线。
+inline bool tencent_secret_id_saveable(std::wstring_view value) {
+  const auto trimmed = js_trim(value);
+  if (trimmed.empty())
+    return true;
+  if (trimmed.size() > 256)
+    return false;
+  for (const wchar_t character : trimmed) {
+    const bool allowed = (character >= L'0' && character <= L'9') ||
+                         (character >= L'A' && character <= L'Z') ||
+                         (character >= L'a' && character <= L'z') ||
+                         character == L'_' || character == L'-';
+    if (!allowed)
+      return false;
+  }
+  return true;
+}
+
 // 腾讯云使用固定地址，设置页不画可编辑的地址；其他服务仍照旧显示。
 inline bool asr_address_editable(std::wstring_view provider) {
   return !is_tencent_asr(provider);

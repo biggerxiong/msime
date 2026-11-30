@@ -292,6 +292,18 @@ int main() {
         "Tencent needs its own AppID, SecretID and SecretKey");
   check(asr_test_disabled(L"tencent", L"api_key", L"doubao-key", L"doubao-app-key"),
         "a Doubao key does not stand in for Tencent credentials");
+  // 腾讯 AppID / SecretID 的就地校验与共享层 valid_tencent_app_id / valid_tencent_secret_id 相同：
+  // trim 后为空允许逐项保存，非空时按字符集和长度限制；WinUI 与 Win7 的设置页都用它。
+  check(tencent_app_id_saveable(L"") && tencent_app_id_saveable(L"1259220000") &&
+            tencent_app_id_saveable(L" 1259220000 ") &&
+            !tencent_app_id_saveable(L"AKID1259220000") && !tencent_app_id_saveable(L"12x") &&
+            !tencent_app_id_saveable(L"\uFF11\uFF12") &&
+            !tencent_app_id_saveable(L"1" + std::wstring(64, L'2')),
+        "the Tencent AppID rule matches the shared save validation");
+  check(tencent_secret_id_saveable(L"") && tencent_secret_id_saveable(L"AKIDsynthetic_Secret-ID") &&
+            !tencent_secret_id_saveable(L"AKID secret") && !tencent_secret_id_saveable(L"AKID密钥") &&
+            !tencent_secret_id_saveable(L"A" + std::wstring(256, L'K')),
+        "the Tencent SecretID rule matches the shared save validation");
   check(polish_test_disabled(L"\u3000") && !polish_test_disabled(L"t"), "polish token");
 
   // 识别语言建议与润色方案。

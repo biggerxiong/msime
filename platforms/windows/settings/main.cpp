@@ -25892,11 +25892,18 @@ private:
       voice_text_row(group, 0xE8D7, L"Doubao App Key", L"旧版控制台鉴权使用", L"Doubao App Key",
                      L"voice_input.asr_app_key", true);
     // 腾讯云只显示并保存自己的 AppID、SecretID；SecretKey 复用下面的令牌槽位。
+    // 两行都按共享层的保存校验就地拦住非法输入：否则每次键入都会整份保存被拒、重读后回滚。
     if (tencent || indexing_) {
       voice_text_row(group, 0xE8D7, L"AppID", L"腾讯云账号的 AppID", L"AppID",
-                     L"voice_input.tencent_app_id", true, L"", 64);
+                     L"voice_input.tencent_app_id", true, L"", 64,
+                     [](std::wstring const &value) {
+                       return vs::tencent_app_id_saveable(value);
+                     });
       voice_text_row(group, 0xE8D7, L"SecretID", L"腾讯云访问管理的 SecretID", L"SecretID",
-                     L"voice_input.tencent_secret_id", true, L"", 256);
+                     L"voice_input.tencent_secret_id", true, L"", 256,
+                     [](std::wstring const &value) {
+                       return vs::tencent_secret_id_saveable(value);
+                     });
     }
     const std::wstring token_label(vs::asr_token_label(provider, auth_mode));
     add_row(group, 0xE72E, token_label, L"仅保存在本机设置中",

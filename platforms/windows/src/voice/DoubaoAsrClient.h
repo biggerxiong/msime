@@ -70,6 +70,10 @@ class DoubaoAsrClient
     bool tencent_handshake_ = false;
     bool tencent_failed_ = false;
     bool tencent_end_sent_ = false;
+    // end 正在写、写成功前到达的 final 先扣在这里，等写成功后再交出；写失败时一并丢弃。
+    bool tencent_end_sending_ = false;
+    bool tencent_final_pending_ = false;
+    std::string tencent_pending_text_;
     bool tencent_final_ = false;
     bool tencent_receiver_done_ = false;
     std::atomic<bool> tencent_abort_{false};

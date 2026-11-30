@@ -601,6 +601,7 @@ void DoubaoAsrClient::RunTencent()
             std::vector<std::uint8_t> message;
             std::string last_notified_text;
             bool got_final = false;
+            bool final_held = false;
             while (!tencent_abort_.load())
             {
                 bool idle = false;
@@ -629,10 +630,12 @@ void DoubaoAsrClient::RunTencent()
                     break;
                 }
                 bool end_sent = false;
+                bool end_sending = false;
                 bool handshake_ready = false;
                 {
                     std::lock_guard<std::mutex> lock(tencent_mutex_);
                     end_sent = tencent_end_sent_;
+                    end_sending = tencent_end_sending_;
                     if (decoded.handshake)
                         tencent_handshake_ = true;
                     handshake_ready = tencent_handshake_;
@@ -647,6 +650,19 @@ void DoubaoAsrClient::RunTencent()
                 }
                 if (decoded.last && !end_sent)
                 {
+                    // end 已经交给 socket、还没确认写完：先扣住 final，等发送端给出成功或失败。
+                    // 这一步只动 tencent_mutex_，不碰 result_mutex_，避免和发送端收尾时加锁顺序相反。
+                    if (end_sending)
+                    {
+                        {
+                            std::lock_guard<std::mutex> lock(tencent_mutex_);
+                            tencent_final_pending_ = true;
+                            tencent_pending_text_ = decoded.text;
+                        }
+                        final_held = true;
+                        tencent_cv_.notify_all();
+                        break;
+                    }
                     fail("腾讯云语音识别提前结束（错误码 3）。");
                     break;
                 }
@@ -683,7 +699,7 @@ void DoubaoAsrClient::RunTencent()
                     }
                 }
             }
-            if (!got_final && !tencent_abort_.load())
+            if (!got_final && !final_held && !tencent_abort_.load())
                 fail("腾讯云语音识别连接中断（错误码 9）。");
         }
         catch (...)
@@ -824,16 +840,38 @@ void DoubaoAsrClient::RunTencent()
             pending.clear();
             next_send = std::chrono::steady_clock::now() + kChunkInterval;
         }
+        // end 帧写出期间到达的 final 先扣住；只有写成功后才交出，写失败时连同扣住的文字一起丢掉。
         {
             std::lock_guard<std::mutex> lock(tencent_mutex_);
-            tencent_end_sent_ = true;
+            tencent_end_sending_ = true;
         }
         if (!send_text(msime::voice::tencent_asr_end_message))
         {
+            {
+                std::lock_guard<std::mutex> lock(tencent_mutex_);
+                tencent_end_sending_ = false;
+                tencent_final_pending_ = false;
+                tencent_pending_text_.clear();
+            }
             fail("腾讯云语音识别结束帧发送失败（错误码 7）。");
             break;
         }
         end_sent = true;
+        // 先拿 result_mutex_ 再拿 tencent_mutex_，与读线程正常 final 路径的加锁顺序一致。
+        {
+            std::lock_guard<std::mutex> result_lock(result_mutex_);
+            std::lock_guard<std::mutex> lock(tencent_mutex_);
+            tencent_end_sending_ = false;
+            tencent_end_sent_ = true;
+            if (tencent_final_pending_)
+            {
+                result_ = std::move(tencent_pending_text_);
+                tencent_pending_text_.clear();
+                tencent_final_pending_ = false;
+                tencent_final_ = true;
+            }
+        }
+        tencent_cv_.notify_all();
         // 发送 end 后最多等 15 秒的 final=1；取消会提前唤醒。
         std::unique_lock<std::mutex> lock(tencent_mutex_);
         tencent_cv_.wait_for(lock, std::chrono::seconds(15), [this] {
@@ -853,6 +891,9 @@ void DoubaoAsrClient::RunTencent()
             std::lock_guard<std::mutex> lock(tencent_mutex_);
             tencent_final_ = false;
             tencent_end_sent_ = false;
+            tencent_end_sending_ = false;
+            tencent_final_pending_ = false;
+            tencent_pending_text_.clear();
         }
         std::lock_guard<std::mutex> lock(result_mutex_);
         result_.clear();
