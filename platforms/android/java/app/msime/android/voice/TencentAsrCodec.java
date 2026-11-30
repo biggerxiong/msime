@@ -53,8 +53,8 @@ public final class TencentAsrCodec implements DoubaoStreamSession.Codec {
     /** 官方地址；签名和 AppID 由共享层追加。 */
     private static final String OFFICIAL_HOST = "asr.cloud.tencent.com";
     private static final String OFFICIAL_PATH_PREFIX = "/asr/v2/";
-    /** 线上地址上限与共享层一致，超出的地址不解析。 */
-    private static final int MAX_ENDPOINT_BYTES = 4096;
+    /** 线上地址上限与共享运行时一致（2048 字节），超出的地址不解析。 */
+    private static final int MAX_ENDPOINT_BYTES = 2048;
     /** 一条解码消息的原始上限与共享层一致；外层 JNI JSON 请求另有更大的独立上限。 */
     public static final int MAX_MESSAGE_BYTES = 1_048_576;
     /** 分句数与共享层一致；解码前先核对，避免在 JNI 里接受过大的状态。 */

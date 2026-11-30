@@ -21,6 +21,8 @@ public final class VoicePunctuation {
     public static String mode(Object value) {
         String text = JsonPolicy.strictString(value);
         if (text == null) return AUTO;
+        // 与共享层 PunctuationMode::parse 一样先 trim；键盘内识别走共享解析，识别窗口也走这里，两边不能给出不同取值。
+        text = TextPolicy.trimUnicodeWhitespace(text);
         for (String mode : MODES) {
             if (mode.equals(text)) return mode;
         }
