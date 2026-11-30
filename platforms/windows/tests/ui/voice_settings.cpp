@@ -304,6 +304,20 @@ int main() {
             !tencent_secret_id_saveable(L"AKID secret") && !tencent_secret_id_saveable(L"AKID密钥") &&
             !tencent_secret_id_saveable(L"A" + std::wstring(256, L'K')),
         "the Tencent SecretID rule matches the shared save validation");
+  // 腾讯 SecretKey / 模型：共享层保存整份偏好时也会校验，设置页先就地拦住，免得保存失败后回滚。
+  check(tencent_secret_key_saveable(L"") && tencent_secret_key_saveable(L"  ") &&
+            tencent_secret_key_saveable(L"synthetic-secret-key") &&
+            tencent_secret_key_saveable(L" synthetic secret ") &&
+            !tencent_secret_key_saveable(L"密钥") && !tencent_secret_key_saveable(L"key\nvalue") &&
+            !tencent_secret_key_saveable(L"***") && !tencent_secret_key_saveable(L"<placeholder>") &&
+            !tencent_secret_key_saveable(std::wstring(8193, L'k')),
+        "the Tencent SecretKey rule matches the shared save validation");
+  check(tencent_model_saveable(L"") && tencent_model_saveable(L"  ") &&
+            tencent_model_saveable(L"Hy-ASR-3.0-preview") && tencent_model_saveable(L"16k_zh_en") &&
+            !tencent_model_saveable(L"bad model") && !tencent_model_saveable(L"模型") &&
+            !tencent_model_saveable(L"bad/model") &&
+            !tencent_model_saveable(L"m" + std::wstring(128, L'x')),
+        "the Tencent model rule matches the shared save validation");
   check(polish_test_disabled(L"\u3000") && !polish_test_disabled(L"t"), "polish token");
 
   // 识别语言建议与润色方案。

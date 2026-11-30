@@ -157,6 +157,44 @@ inline bool asr_address_editable(std::wstring_view provider) {
   return !is_tencent_asr(provider);
 }
 
+// 腾讯云 SecretKey 的可保存性：与共享层 `valid_tencent_secret_key` 相同，先 `trim`，空值允许逐项保存，
+// 非空时是有界、单行、ASCII 文本，且不是 `<…>` 或全 `*` 的掩码占位。设置页用它就地拦住非法输入，
+// 否则一次非法粘贴会让整份设置保存被偏好库拒绝、页面重读回滚，把刚填的密钥丢掉。
+inline bool tencent_secret_key_saveable(std::wstring_view value) {
+  const auto trimmed = js_trim(value);
+  if (trimmed.empty())
+    return true;
+  if (utf8_length(trimmed) > 8192)
+    return false;
+  bool only_stars = true;
+  for (const wchar_t character : trimmed) {
+    if (character < 0x20 || character > 0x7E)
+      return false;
+    if (character != L'*')
+      only_stars = false;
+  }
+  return trimmed.front() != L'<' && !only_stars;
+}
+
+// 腾讯云模型名的可保存性：与共享层 `valid_tencent_model` 相同，先 `trim`，空值回退默认模型，
+// 非空时最多 128 个 ASCII 字节，只允许字母、数字、点、下划线和短横线。模型存错会让整条腾讯云识别不可用。
+inline bool tencent_model_saveable(std::wstring_view value) {
+  const auto trimmed = js_trim(value);
+  if (trimmed.empty())
+    return true;
+  if (trimmed.size() > 128)
+    return false;
+  for (const wchar_t character : trimmed) {
+    const bool allowed = (character >= L'0' && character <= L'9') ||
+                         (character >= L'A' && character <= L'Z') ||
+                         (character >= L'a' && character <= L'z') ||
+                         character == L'-' || character == L'_' || character == L'.';
+    if (!allowed)
+      return false;
+  }
+  return true;
+}
+
 // 「测试配置」实际发给共享层的地址：腾讯云只用目录里的固定基地址，绝不使用之前保存的其他服务地址。
 inline std::wstring asr_test_endpoint(std::wstring_view provider, std::wstring_view stored,
                                       std::vector<ProviderDefaults> const &table) {

@@ -115,8 +115,8 @@ public:
     saved_ = *value; loaded_ = true; updating_ = true; dirty_.clear();
     for (const auto& field : texts()) SetWindowTextW(get(field.id), control_text::wide(saved_.value(field.key, std::string{})).c_str());
     // 令牌输入框显示 Server 实际会用的值：当前服务的同名分槽优先（服务 id 大小写不敏感），没有字符串分槽才看平坦值。
-    SetWindowTextW(get(asr_token), control_text::wide(effective_token("asr")).c_str());
-    SetWindowTextW(get(polish_token), control_text::wide(effective_token("polish")).c_str());
+    SetWindowTextW(get(asr_token), effective_token("asr").c_str());
+    SetWindowTextW(get(polish_token), effective_token("polish").c_str());
     for (const auto& field : booleans()) SendMessageW(get(field.id), BM_SETCHECK, saved_.value(field.key, false) ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(get(polish_enabled), BM_SETCHECK, saved_.value("polish_enabled", false) || saved_.value("polish_text", false) ? BST_CHECKED : BST_UNCHECKED, 0);
     choose_catalog_entries();

@@ -25721,6 +25721,10 @@ private:
           // 旧控件的迟到回调可能在已经选了别家之后才到，只在 provider 仍是当前服务时写令牌。
           if (document_.String(L"voice_input." + prefix + L"_provider", L"") != provider)
             return true;
+          // 腾讯的 SecretKey 参与 HMAC 签名，共享层保存整份偏好时会拒绝非法值；这里先就地拦住，
+          // 否则一次非法粘贴会让保存失败、页面重读回滚，把刚填的密钥丢掉。
+          if (vs::is_tencent_asr(provider) && !vs::tencent_secret_key_saveable(value))
+            return false;
           write_voice_token(prefix, provider, value);
           sync_voice();
           return true;
@@ -25855,9 +25859,11 @@ private:
   }
 
   // 语音页的模型：服务预置的模型加上输入框，选中一个模型保存后重画整页，输入框边输入边写进设置。
+  // `accepted` 给自定义模型用：腾讯的模型名非法时共享层会拒绝整份保存，设置页先就地拦住。
   void add_voice_model_picker(StackPanel const &group, std::wstring const &title,
                               std::wstring const &subtitle, std::wstring const &label,
-                              std::wstring const &model_key, vs::ProviderDefaults const *preset) {
+                              std::wstring const &model_key, vs::ProviderDefaults const *preset,
+                              std::function<bool(std::wstring const &)> accepted = nullptr) {
     std::vector<std::wstring> models;
     if (preset)
       for (auto const &entry : preset->models)
@@ -25867,8 +25873,8 @@ private:
         [this, model_key](std::wstring const &value) {
           change([&](PreferencesDocument &doc) { doc.SetString(model_key, value); }, true);
         },
-        [this, model_key](std::wstring const &name) {
-          return voice_text_input(name, model_key, false, L"", 0, nullptr);
+        [this, model_key, accepted = std::move(accepted)](std::wstring const &name) {
+          return voice_text_input(name, model_key, false, L"", 0, accepted);
         });
   }
 
@@ -25987,9 +25993,15 @@ private:
     if ((!doubao && !tencent) || indexing_)
       voice_text_row(rows, 0xE71B, L"识别接口地址", L"留空使用当前服务的默认地址", L"识别接口地址",
                      L"voice_input.asr_endpoint");
-    if (!doubao || indexing_)
+    if (!doubao || indexing_) {
+      std::function<bool(std::wstring const &)> model_accepted;
+      if (tencent)
+        model_accepted = [](std::wstring const &value) {
+          return vs::tencent_model_saveable(value);
+        };
       add_voice_model_picker(rows, L"识别模型", L"由语音服务选择对应模型", L"识别模型",
-                             L"voice_input.asr_model", asr_preset);
+                             L"voice_input.asr_model", asr_preset, std::move(model_accepted));
+    }
     if (doubao || indexing_) {
       // 只有豆包的识别请求读资源 ID、语义顺滑和热词表；标点在「识别」组里的「自动添加标点」。
       voice_text_row(rows, 0xE8EC, L"Doubao 资源 ID", L"仅豆包识别使用", L"Doubao 资源 ID",
