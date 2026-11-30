@@ -983,6 +983,37 @@ final class CustomServiceTests: XCTestCase {
     XCTAssertFalse(CustomServiceConfiguration.validTencentSecretKey("line1\rline2"))
   }
 
+  func testTencentFieldsUseTheRustTrimSetAndValidateTheModel() throws {
+    // Rust `str::trim` 不含 U+200B；这里必须用同一集合，否则带零宽空格的凭据会“保存成功、签名失败”。
+    XCTAssertEqual(CustomServiceConfiguration.trimTencentField(" \t1259220000\n "), "1259220000")
+    XCTAssertFalse(CustomServiceConfiguration.validTencentAppID("\u{200B}1259220000\u{200B}"))
+    XCTAssertTrue(CustomServiceConfiguration.validTencentSecretID(" AKIDsyntheticSecretId "))
+    XCTAssertTrue(CustomServiceConfiguration.validTencentModel(""))
+    XCTAssertTrue(CustomServiceConfiguration.validTencentModel(" Hy-ASR-3.0-preview "))
+    XCTAssertTrue(CustomServiceConfiguration.validTencentModel("16k_zh_en"))
+    XCTAssertFalse(CustomServiceConfiguration.validTencentModel("Hy ASR"))
+    XCTAssertFalse(CustomServiceConfiguration.validTencentModel("模型"))
+    XCTAssertFalse(CustomServiceConfiguration.validTencentModel("bad/model"))
+    XCTAssertFalse(CustomServiceConfiguration.validTencentModel(String(repeating: "x", count: 129)))
+
+    let suite = "msime-tencent-trim-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var configuration = tencentConfiguration()
+    configuration.tencentAppID = " 1259220000 "
+    configuration.tencentSecretID = "\tAKIDsyntheticSecretId\n"
+    configuration.model = " Hy-ASR-3.0-preview "
+    try configuration.save(.voice, token: "", defaults: defaults)
+    XCTAssertEqual(defaults.string(forKey: "service.voice.presets.tencent.app_id"), "1259220000")
+    XCTAssertEqual(defaults.string(forKey: "service.voice.presets.tencent.secret_id"), "AKIDsyntheticSecretId")
+    XCTAssertEqual(defaults.string(forKey: "service.voice.presets.tencent.model"), "Hy-ASR-3.0-preview")
+
+    // 非法模型必须在保存前被拒，不能只留给共享签名器在录音时报“凭据不合法”。
+    var invalid = tencentConfiguration()
+    invalid.model = "Hy ASR"
+    XCTAssertThrowsError(try invalid.save(.voice, token: "", defaults: defaults))
+  }
+
   /// C ABI 信封形状：签名地址由共享 Rust 生成，Swift 只负责解 `{ok, value:{url}}`。这里用真实
   /// 静态库跑一次，替身 codec 测不到这一层；失败时共享层只回固定文案，不回显凭据。
   func testTencentHostCodecReadsTheRealSigningEnvelope() throws {

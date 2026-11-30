@@ -254,15 +254,27 @@ struct CustomServiceConfiguration: Codable, Sendable, Equatable {
       && !value.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
   }
 
+  /// 与 Rust `str::trim` 相同的 Unicode White_Space 集合。Foundation 的
+  /// `whitespacesAndNewlines` 还包含 U+200B，直接用它会让带零宽空格的凭据通过设置页校验、
+  /// 却永远签不出地址；落盘和校验都先按这一份裁剪。
+  private static let rustWhitespace = CharacterSet(charactersIn:
+    "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D}\u{0020}\u{0085}\u{00A0}\u{1680}" +
+    "\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}" +
+    "\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}")
+
+  static func trimTencentField(_ value: String) -> String {
+    value.trimmingCharacters(in: rustWhitespace)
+  }
+
   /// 与共享 Rust 的 `valid_tencent_app_id` 相同：空值保留，非空时是最多 64 字节的 ASCII 数字。
   static func validTencentAppID(_ value: String) -> Bool {
-    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = trimTencentField(value)
     return trimmed.isEmpty || (trimmed.utf8.count <= 64 && trimmed.allSatisfy { $0.isASCII && $0.isNumber })
   }
 
   /// 与共享 Rust 的 `valid_tencent_secret_id` 相同：空值保留，非空时是最多 256 字节的 ASCII 字母数字、下划线或短横线。
   static func validTencentSecretID(_ value: String) -> Bool {
-    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = trimTencentField(value)
     return trimmed.isEmpty || (trimmed.utf8.count <= 256 && trimmed.unicodeScalars.allSatisfy { scalar in
       scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || scalar == "_" || scalar == "-")
     })
@@ -270,16 +282,33 @@ struct CustomServiceConfiguration: Codable, Sendable, Equatable {
 
   /// 与共享 Rust 的 `tencent_asr::valid_secret_key` 相同：非空时是有界、单行、不是掩码占位的 ASCII 文本。
   static func validTencentSecretKey(_ value: String) -> Bool {
-    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = trimTencentField(value)
     return !trimmed.isEmpty && trimmed.utf8.count <= maximumTencentSecretKeyBytes
       && trimmed.unicodeScalars.allSatisfy { $0.isASCII && !CharacterSet.controlCharacters.contains($0) }
       && !trimmed.hasPrefix("<") && !trimmed.allSatisfy { $0 == "*" }
   }
 
+  /// 与共享 Rust 的 `valid_tencent_model` 相同：空值表示回退默认模型；非空时最多 128 个 ASCII
+  /// 字节，只允许字母、数字、点、下划线和短横线。语法正确不代表账号已开通这个模型。
+  static func validTencentModel(_ value: String) -> Bool {
+    let trimmed = trimTencentField(value)
+    return trimmed.isEmpty || (trimmed.utf8.count <= 128 && trimmed.unicodeScalars.allSatisfy { scalar in
+      scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || scalar == "." || scalar == "_" || scalar == "-")
+    })
+  }
+
   private func validateTencentFields(secretKey: String) throws {
-    guard Self.validTencentAppID(tencentAppID), Self.validTencentSecretID(tencentSecretID),
-          secretKey.isEmpty || Self.validTencentSecretKey(secretKey) else {
-      throw ServiceFailure(message: "腾讯云 AppID、SecretID 或 SecretKey 不完整或不合法。")
+    guard Self.validTencentAppID(tencentAppID) else {
+      throw ServiceFailure(message: "腾讯云 AppID 只能是数字，最多 64 字节。")
+    }
+    guard Self.validTencentSecretID(tencentSecretID) else {
+      throw ServiceFailure(message: "腾讯云 SecretID 只能包含字母、数字、下划线和短横线。")
+    }
+    guard Self.validTencentModel(model) else {
+      throw ServiceFailure(message: "腾讯云模型名只能包含字母、数字、点、下划线和短横线，最多 128 字节。")
+    }
+    guard secretKey.isEmpty || Self.validTencentSecretKey(secretKey) else {
+      throw ServiceFailure(message: "腾讯云 SecretKey 必须是单行 ASCII 文本，最多 8192 字节。")
     }
   }
 
@@ -297,8 +326,9 @@ struct CustomServiceConfiguration: Codable, Sendable, Equatable {
       || (!model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.utf8.count <= 256)
     // 腾讯云只连固定的官方地址；签名地址由 `TencentVoiceClient` 在每次开始时现取，不从偏好读取地址。
     if voiceProvider == .tencent {
-      guard modelValid, let url = URL(string: VoiceProviderPreset.tencentEndpoint) else {
-        throw ServiceFailure(message: "请选择腾讯云语音识别模型。")
+      guard requiresModel ? Self.validTencentModel(model) : true,
+            let url = URL(string: VoiceProviderPreset.tencentEndpoint) else {
+        throw ServiceFailure(message: "腾讯云模型名只能包含字母、数字、点、下划线和短横线，最多 128 字节。")
       }
       return url
     }
@@ -353,14 +383,19 @@ struct CustomServiceConfiguration: Codable, Sendable, Equatable {
   }
 
   /// 腾讯云只保存固定官方地址与自己的 AppID/SecretID 槽位；SecretKey 走钥匙串的腾讯专有 scope，不碰豆包字段。
+  /// 保存前按共享层的 trim 集合归一化，落盘的就是签名时会用的值，不会出现「校验通过、签名失败」。
   private func saveTencent(token: String, defaults: UserDefaults) throws {
-    try validateTencentFields(secretKey: token)
+    let appID = Self.trimTencentField(tencentAppID)
+    let secretID = Self.trimTencentField(tencentSecretID)
+    let secretKey = Self.trimTencentField(token)
+    let model = Self.trimTencentField(model)
+    try validateTencentFields(secretKey: secretKey)
     var saved = self
+    saved.tencentAppID = appID
+    saved.tencentSecretID = secretID
     saved.endpoint = VoiceProviderPreset.tencentEndpoint
-    if saved.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      saved.model = saved.voiceProvider.models.first ?? ""
-    }
-    if !token.isEmpty { try ServiceTokenStore.writeTencentVoice(token) }
+    saved.model = model.isEmpty ? (saved.voiceProvider.models.first ?? "") : model
+    if !secretKey.isEmpty { try ServiceTokenStore.writeTencentVoice(secretKey) }
     saved.storeVoicePreset(in: defaults)
     defaults.set(saved.voiceProvider.rawValue, forKey: "service.voice.provider")
     defaults.set(saved.doubaoEnableITN, forKey: "service.voice.enable_itn")

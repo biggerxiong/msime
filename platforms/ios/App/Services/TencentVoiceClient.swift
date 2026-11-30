@@ -149,10 +149,12 @@ private final class TencentStreamState: @unchecked Sendable {
   func markCancelled() { lock.withLock { cancelled = true } }
 }
 
-/// 单次行程的三段超时。生产仍用 10/5/15 秒，测试只经内部 initializer 注入更短的值；不写进设置。
+/// 单次行程的超时。生产仍用 10/5/30/15 秒，测试只经内部 initializer 注入更短的值；不写进设置。
 struct TencentVoiceTimeouts: Sendable {
   var start: Duration = .seconds(10)
   var handshake: Duration = .seconds(5)
+  /// 单帧发送上限：慢网或黑洞连接不能让语音页永远停在“正在识别”。
+  var send: Duration = .seconds(30)
   var finalResult: Duration = .seconds(15)
 }
 
@@ -295,11 +297,12 @@ final class TencentVoiceClient: @unchecked Sendable {
     }
   }
 
-  /// 合并成 200ms 的帧，且每一帧都从上一次实际发送完成后至少再等 200ms；握手或网络落后时不会突发补发。
+  /// 合并成 200ms 的帧，按上一帧的应发时刻排期：发送耗时只平移一次、不逐帧累积；落后超过
+  /// 一帧时从当前时刻重排，不连续补发。与鸿蒙、Android、Windows、Linux 的节拍语义一致。
   private func send(pcm: AsyncStream<Data>, state: TencentStreamState) async throws {
     var pending = Data()
     var totalBytes = 0
-    var lastSent: ContinuousClock.Instant?
+    var nextSend: ContinuousClock.Instant?
     for await chunk in pcm {
       try Task.checkCancellation()
       totalBytes += chunk.count
@@ -308,31 +311,38 @@ final class TencentVoiceClient: @unchecked Sendable {
       while pending.count >= Self.pcmChunkBytes {
         let frame = Data(pending.prefix(Self.pcmChunkBytes))
         pending.removeFirst(Self.pcmChunkBytes)
-        lastSent = try await send(frame, after: lastSent)
+        nextSend = try await send(frame, scheduledAt: nextSend, state: state)
       }
     }
     try Task.checkCancellation()
     // PCM16 是偶数字节；尾部只剩半个采样点时丢掉它，整段音频保持偶数长度。
     if pending.count % 2 == 1 { pending.removeLast() }
     if !pending.isEmpty {
-      _ = try await send(pending, after: lastSent)
+      _ = try await send(pending, scheduledAt: nextSend, state: state)
     }
     try Task.checkCancellation()
     // 标记和定时器与“开始发送 end”同一刻：服务端可能在 `send` 返回前就回 final，但发送失败仍让整次失败。
     state.markEndSent()
     startFinalWatchdog(state: state, timeout: timeouts.finalResult)
-    try await transport.send(text: Self.endFrame)
+    try await withTimeout(timeouts.send, state: state) {
+      try await self.transport.send(text: Self.endFrame)
+    }
   }
 
-  private func send(_ frame: Data, after lastSent: ContinuousClock.Instant?) async throws -> ContinuousClock.Instant {
-    if let lastSent {
-      let deadline = lastSent.advanced(by: .milliseconds(200))
-      if ContinuousClock.now < deadline {
-        try await ContinuousClock().sleep(until: deadline)
-      }
+  /// 发送一帧并返回下一帧的应发时刻。`scheduledAt` 是上一帧的应发时刻，不是完成时刻。
+  private func send(_ frame: Data, scheduledAt: ContinuousClock.Instant?,
+                    state: TencentStreamState) async throws -> ContinuousClock.Instant {
+    let now = ContinuousClock.now
+    let scheduled = scheduledAt?.advanced(by: .milliseconds(200)) ?? now
+    if now < scheduled {
+      try await ContinuousClock().sleep(until: scheduled)
     }
-    try await transport.send(binary: frame)
-    return ContinuousClock.now
+    try await withTimeout(timeouts.send, state: state) {
+      try await self.transport.send(binary: frame)
+    }
+    let completed = ContinuousClock.now
+    let following = scheduled.advanced(by: .milliseconds(200))
+    return following >= completed - .milliseconds(200) ? following : completed + .milliseconds(200)
   }
 
   private func startFinalWatchdog(state: TencentStreamState, timeout: Duration) {
