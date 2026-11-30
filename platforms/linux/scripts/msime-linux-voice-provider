@@ -34,6 +34,7 @@ from msime_provider_runtime import (
 import msime_crash_capture
 from msime_voice_doubao import normalize_doubao_auth_mode
 import msime_voice_local
+import msime_voice_tencent
 from msime_voice_polish_prompts import PROMPTS
 from msime_voice_provider_catalog import (
     ASR_PROVIDERS, POLISH_PROVIDERS, DEFAULT_ENDPOINTS, DEFAULT_MODELS, REQUEST_FORMATS,
@@ -215,9 +216,11 @@ def chat_audio(pcm, config):
 
 
 def capture_byte_limit(provider):
-    """一次整句上传能带的 PCM 字节数：chat_audio（阿里云百炼）约 218 秒，其余服务是 MAX_AUDIO。录到这里就结束录音并识别，和 macOS、Windows 一样，不让录满后整段被拒。"""
+    """一次整句上传能带的 PCM 字节数：chat_audio（阿里云百炼）约 218 秒，腾讯流式最多 300 秒，其余服务是 MAX_AUDIO。录到这里就结束录音并识别，和 macOS、Windows 一样，不让录满后整段被拒。"""
     if REQUEST_FORMATS.get(provider) == CHAT_AUDIO:
         return CHAT_AUDIO_MAX_WAV - 44
+    if provider == "tencent":
+        return RATE * 2 * msime_voice_tencent.MAX_STREAM_SECONDS
     return MAX_AUDIO - 44
 
 
@@ -334,6 +337,23 @@ def select_profile(config, options, name):
     if requested and (entry is None or requested != entry["provider"]):
         entry = config.get(name + "_profiles", {}).get(requested)
     return entry if entry and matching(entry, options, name) else None
+
+
+def log_unselected_profile(config, options, name):
+    # 设置里的 provider/model 必须与私有配置一致；不一致时请求只回 ok:false，宿主提示是通用的。
+    # 把两边实际值写进服务日志，才能看出是漏清 asr_model，还是私有配置里没有这个条目。
+    requested = options.get(name + "_provider")
+    requested = provider_id(requested) if requested else None
+    entry = config.get(name)
+    if requested and (entry is None or requested != entry["provider"]):
+        entry = config.get(name + "_profiles", {}).get(requested)
+    if not isinstance(entry, dict):
+        entry = None
+    print("msime-linux-voice-provider: %s profile not selected: settings provider=%r model=%r, "
+          "config provider=%r model=%r"
+          % (name, requested, options.get(name + "_model"),
+             entry.get("provider") if entry else None, entry.get("model") if entry else None),
+          file=sys.stderr, flush=True)
 
 
 def validate_capture_device(device, allow_empty=False):
@@ -1039,15 +1059,26 @@ class Handler(socketserver.StreamRequestHandler):
                 config = load_config(self.server.config_path)
                 asr = select_profile(config, options, "asr")
                 if asr is None:
+                    log_unselected_profile(config, options, "asr")
                     self.send(generation, ok=False)
                     return
             polish_config = select_profile(config, options, "polish")
-            if asr["provider"] == "doubao":
+            tencent = asr["provider"] == "tencent"
+            tencent_api = None
+            if asr["provider"] in ("doubao", "tencent"):
                 from msime_voice_doubao import websocket_dependency
                 try:
                     websocket_dependency()
                 except RuntimeError as error:
                     self.dependency_missing(generation, "websockets", error)
+                    return
+            if tencent:
+                # 只有腾讯分支需要已安装的 Host API；源检出缺库只拒绝腾讯，别的识别服务照常工作。
+                try:
+                    tencent_api = msime_voice_tencent.TencentHostApi(
+                        getattr(self.server, "host_library", host_library_path()))
+                except msime_voice_tencent.TencentDependencyMissing as error:
+                    self.dependency_missing(generation, "host_api", error)
                     return
             if (asr["provider"] == "doubao" and options.get("asr_resource_id") and
                 options["asr_resource_id"] != asr["resource_id"]):
@@ -1073,7 +1104,10 @@ class Handler(socketserver.StreamRequestHandler):
                 self.send(generation, ok=False)
                 return
             try:
-                if asr["provider"] == "doubao" and not session.stopped.is_set():
+                if tencent and not session.stopped.is_set():
+                    recognizer = msime_voice_tencent.TencentStream(
+                        asr, options, session.cancelled, tencent_api)
+                elif asr["provider"] == "doubao" and not session.stopped.is_set():
                     from msime_voice_doubao import DoubaoStream
                     recognizer = DoubaoStream(asr, options, session.cancelled)
                 elif local and not session.stopped.is_set():
@@ -1105,7 +1139,10 @@ class Handler(socketserver.StreamRequestHandler):
                 events = query.get("events")
                 level_update = (lambda value: self.level(generation, value)) if (
                     query.get("stream") and isinstance(events, list) and "level" in events) else None
-                pcm, recorded = capture(session, self.request, capture_args, self.server.seconds, options,
+                # 腾讯接口只收 300 秒以内的音频；命令行上限更低时沿用更低的那个。
+                capture_seconds = (min(self.server.seconds, msime_voice_tencent.MAX_STREAM_SECONDS)
+                                   if tencent else self.server.seconds)
+                pcm, recorded = capture(session, self.request, capture_args, capture_seconds, options,
                                         recognizer.feed if recognizer else None, tick if recognizer else None,
                                         level_update, capture_byte_limit(asr["provider"]))
             finally:
@@ -1185,6 +1222,16 @@ def polish_credential_test(config):
             bool(result["choices"]))
 
 
+def tencent_credential_test(config, options, server):
+    """腾讯探测直接调用共享 Rust 的静音握手，不使用麦克风或 Python 音频流。"""
+    try:
+        api = msime_voice_tencent.TencentHostApi(
+            getattr(server, "host_library", host_library_path()))
+        return msime_voice_tencent.credential_test(api, config, options)
+    except msime_voice_tencent.TencentDependencyMissing:
+        return {"ok": False, "message": "腾讯云语音识别组件不可用，请重新安装输入法后重试。"}
+
+
 def local_asr_test(options, server):
     """There is no credential to test for on-device recognition: check that the chosen model is installed and that the helper starts with its runtime."""
     try:
@@ -1229,6 +1276,9 @@ def credential_test(query, server):
                 ok = False
             else:
                 ok = doubao_credential_test(selected, options)
+        elif selected["provider"] == "tencent":
+            # 明确走腾讯分支，绝不落入批量 HTTP 上传；共享探测返回自己的固定错误文案。
+            return tencent_credential_test(selected, options, server)
         else:
             ok = batch_asr_credential_test(selected)
     except Exception:
@@ -1325,6 +1375,11 @@ def load_config(path):
             entry["model"] = DEFAULT_MODELS[name][entry["provider"]]
         else:
             entry["model"] = model
+        # 腾讯条目复用 asr_token 放 SecretKey，另外校验 AppID、SecretID 和官方基地址；
+        # 这些字段只留在所有者专用的私有文件里，socket 选项不能改写。
+        tencent = name == "asr" and entry["provider"] == "tencent"
+        if tencent:
+            msime_voice_tencent.normalize_private_entry(entry)
         # 绑在火山方舟下线模型上的润色凭据照偏好读出时的同一张表换成接替模型，matching 才对得上，请求也发接替模型。文件不改写。
         if name == "polish" and entry["provider"] == "volcengine":
             entry["model"] = (volcengine_successor_model(
@@ -1358,7 +1413,7 @@ def load_config(path):
         if token.startswith(("<", "FAKESECRET_")) or any(ord(c) < 33 or ord(c) > 126 for c in token):
             raise ValueError()
         url = urllib.parse.urlsplit(entry["endpoint"])
-        if url.scheme != ("wss" if doubao else "https") or not url.hostname or url.username or url.password or url.fragment:
+        if url.scheme != ("wss" if doubao or tencent else "https") or not url.hostname or url.username or url.password or url.fragment:
             raise ValueError()
     return config
 
@@ -1394,6 +1449,17 @@ def main():
             websocket_dependency()
         except RuntimeError as error:
             print("msime-linux-voice-provider: Doubao unavailable: %s" % error, file=sys.stderr, flush=True)
+    if (config.get("asr") or {}).get("provider") == "tencent" or "tencent" in config.get("asr_profiles", {}):
+        # 启动时只记录固定的不可用原因；腾讯请求会在录音前再次检查并拒绝自己。
+        try:
+            msime_voice_tencent.TencentHostApi(host_library_path())
+        except msime_voice_tencent.TencentDependencyMissing:
+            print("msime-linux-voice-provider: Tencent unavailable: host library", file=sys.stderr, flush=True)
+        try:
+            from msime_voice_doubao import websocket_dependency
+            websocket_dependency()
+        except RuntimeError:
+            print("msime-linux-voice-provider: Tencent unavailable: websockets", file=sys.stderr, flush=True)
     try:
         capture_args = capture_command(args.capture, args.capture_device)
     except RecorderMissing as error:
@@ -1419,7 +1485,8 @@ def main():
     server.pending = {}
     server.closing = False
     server.local_helpers = msime_voice_local.HelperPool(*local_asr_paths())
-    server.hotword_corrector = msime_voice_local.HotwordCorrector(host_library_path())
+    server.host_library = host_library_path()
+    server.hotword_corrector = msime_voice_local.HotwordCorrector(server.host_library)
     identity = args.socket.stat() if service_lock is not None else None
 
     try:

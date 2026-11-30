@@ -18,6 +18,45 @@ CHUNK_BYTES = 6400  # 200ms of 16kHz signed 16-bit mono PCM.
 MAX_RESPONSE = 1024 * 1024
 
 
+class RealtimeAudioQueue:
+    """有界实时音频队列；录音线程只追加，发送线程按固定音频块取走。"""
+
+    def __init__(self):
+        self.audio = queue.Queue(maxsize=50)  # At most ten seconds awaiting upload.
+        self.pending = bytearray()
+        self.lock = threading.Lock()
+
+    def feed(self, chunk):
+        with self.lock:
+            self.pending.extend(chunk)
+            while len(self.pending) >= CHUNK_BYTES:
+                self.audio.put_nowait((bytes(self.pending[:CHUNK_BYTES]), False))
+                del self.pending[:CHUNK_BYTES]
+
+    def finish(self):
+        with self.lock:
+            final = bytes(self.pending[:len(self.pending) // 2 * 2])
+            self.pending.clear()
+            self.audio.put_nowait((final, True))
+
+
+def interrupt_transport(transport):
+    """Interrupt a blocked send/receive without waiting for a close handshake."""
+    if transport:
+        try:
+            transport.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+def silent_logger(name):
+    """The transport must not log requests, credentials or server bodies."""
+    logger = logging.Logger(name)
+    logger.disabled = True
+    logger.propagate = False
+    return logger
+
+
 def normalize_doubao_auth_mode(mode):
     """Doubao's console generation: "legacy" (App ID plus Access Token) only when named, otherwise "api_key"."""
     normalized = mode.lower() if isinstance(mode, str) and mode.isascii() else ""
@@ -161,8 +200,10 @@ class DoubaoStream:
         self.cancelled = cancelled
         self.closed = threading.Event()
         self.done = threading.Event()
-        self.audio = queue.Queue(maxsize=50)  # At most ten seconds awaiting upload.
-        self.pending = bytearray()
+        self.audio_queue = RealtimeAudioQueue()
+        # 保留原有属性名，供已有调用方和测试按旧接口观察队列。
+        self.audio = self.audio_queue.audio
+        self.pending = self.audio_queue.pending
         self.lock = threading.Lock()
         self.transport = None
         self.text = ""
@@ -173,10 +214,7 @@ class DoubaoStream:
     def feed(self, chunk):
         if self.cancelled.is_set() or self.closed.is_set() or self.done.is_set():
             return
-        self.pending.extend(chunk)
-        while len(self.pending) >= CHUNK_BYTES:
-            self.audio.put_nowait((bytes(self.pending[:CHUNK_BYTES]), False))
-            del self.pending[:CHUNK_BYTES]
+        self.audio_queue.feed(chunk)
 
     def latest(self):
         with self.lock:
@@ -186,9 +224,7 @@ class DoubaoStream:
 
     def finish(self, tick):
         if not self.done.is_set() and not self.cancelled.is_set():
-            final = bytes(self.pending[:len(self.pending) // 2 * 2])
-            self.pending.clear()
-            self.audio.put_nowait((final, True))
+            self.audio_queue.finish()
         deadline = time.monotonic() + 30
         while not self.done.wait(0.1):
             if self.cancelled.is_set() or time.monotonic() >= deadline:
@@ -203,13 +239,9 @@ class DoubaoStream:
         self.closed.set()
         with self.lock:
             transport = self.transport
-        if transport:
-            # Interrupt a blocked send without waiting for the send lock or
-            # a WebSocket close handshake. TLS still owns certificate checks.
-            try:
-                transport.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+        # Interrupt a blocked send without waiting for the send lock or a
+        # WebSocket close handshake. TLS still owns certificate checks.
+        interrupt_transport(transport)
         self.worker.join(timeout=12)
 
     def run(self):
@@ -219,9 +251,7 @@ class DoubaoStream:
             headers = {"X-Api-Resource-Id": self.config["resource_id"],
                        "X-Api-Request-Id": str(uuid.uuid4())}
             headers.update(self.auth_headers)
-            logger = logging.Logger("msime.voice.doubao")
-            logger.disabled = True
-            logger.propagate = False
+            logger = silent_logger("msime.voice.doubao")
 
             def connection_factory(sock, protocol, **kwargs):
                 with self.lock:
@@ -269,10 +299,7 @@ class DoubaoStream:
                         receiver_stopped.set()
                         # A final reply or failed receive must also release a
                         # sender blocked in upload backpressure.
-                        try:
-                            self.transport.shutdown(socket.SHUT_RDWR)
-                        except OSError:
-                            pass
+                        interrupt_transport(self.transport)
 
                 receiver = threading.Thread(target=receive, daemon=True)
                 receiver.start()
@@ -298,10 +325,7 @@ class DoubaoStream:
                             finish_deadline = time.monotonic() + 30
                 finally:
                     receiver_stopped.set()
-                    try:
-                        self.transport.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
+                    interrupt_transport(self.transport)
                     receiver.join()
         except Exception:
             if not received_final.is_set() and not self.cancelled.is_set() and not self.closed.is_set():

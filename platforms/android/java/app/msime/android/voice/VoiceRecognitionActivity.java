@@ -51,6 +51,9 @@ public final class VoiceRecognitionActivity extends Activity {
     private static final String EXTRA_POLISH_MODEL = "app.msime.android.voice.POLISH_MODEL";
     private static final String EXTRA_POLISH_TOKEN = "app.msime.android.voice.POLISH_TOKEN";
     private static final String EXTRA_POLISH_PROMPT = "app.msime.android.voice.POLISH_PROMPT";
+    private static final String EXTRA_STREAM_REQUEST_FORMAT = "app.msime.android.voice.STREAM_REQUEST_FORMAT";
+    /** 腾讯云只在 Intent 里放这个标记，签名地址在 Activity 的工作线程上从可信偏好现取。 */
+    private static final String EXTRA_STREAM_TENCENT = "app.msime.android.voice.STREAM_TENCENT";
     private static final String EXTRA_STREAM_ENDPOINT = "app.msime.android.voice.STREAM_ENDPOINT";
     private static final String EXTRA_STREAM_HEADERS = "app.msime.android.voice.STREAM_HEADERS";
     private static final String EXTRA_STREAM_ITN = "app.msime.android.voice.STREAM_ITN";
@@ -101,9 +104,18 @@ public final class VoiceRecognitionActivity extends Activity {
     /** The optional rewrite, already resolved: the prompt is text here, not a slot to look up. */
     public record Polish(String endpoint, String model, String token, String prompt) {}
 
-    /** The streaming session, already authenticated: `headers` is flattened name/value pairs. */
-    public record Streaming(String endpoint, String[] headers, boolean itn, boolean punctuation,
-                            boolean ddc, String boostingTableId) {}
+    /**
+     * 流式会话，已经过共享层鉴权：`headers` 是扁平的名字/值对，`requestFormat` 决定协议
+     * （`doubao_websocket` 或 `tencent_websocket`）。腾讯云的签名地址已由共享层生成。
+     */
+    public record Streaming(String requestFormat, String endpoint, String[] headers, boolean itn,
+                            boolean punctuation, boolean ddc, String boostingTableId) {
+        /** 旧构造：只有豆包流式时创建，保持已有调用和测试可用。 */
+        public Streaming(String endpoint, String[] headers, boolean itn, boolean punctuation,
+                         boolean ddc, String boostingTableId) {
+            this("doubao_websocket", endpoint, headers, itn, punctuation, ddc, boostingTableId);
+        }
+    }
 
     public static void launch(Context context, String requestId, String language) {
         launch(context, requestId, language, null, null, null, null, null, null, null);
@@ -176,12 +188,19 @@ public final class VoiceRecognitionActivity extends Activity {
             intent.putExtra(EXTRA_LOCAL_HOTWORD_PINYIN, localHotwordPinyin);
         }
         if (streaming != null) {
-            intent.putExtra(EXTRA_STREAM_ENDPOINT, streaming.endpoint());
-            intent.putExtra(EXTRA_STREAM_HEADERS, streaming.headers());
-            intent.putExtra(EXTRA_STREAM_ITN, streaming.itn());
-            intent.putExtra(EXTRA_STREAM_PUNC, streaming.punctuation());
-            intent.putExtra(EXTRA_STREAM_DDC, streaming.ddc());
-            intent.putExtra(EXTRA_STREAM_BOOSTING, streaming.boostingTableId());
+            intent.putExtra(EXTRA_STREAM_REQUEST_FORMAT, streaming.requestFormat());
+            if (TencentAsrCodec.isRequestFormat(streaming.requestFormat())) {
+                // 签名地址五分钟有效，且设备旋转、进程恢复和权限等待都会复用同一个 Intent；
+                // 这里只放标记，真正的地址由 Activity 在开始识别前从可信偏好现取，Intent 不带签名。
+                intent.putExtra(EXTRA_STREAM_TENCENT, true);
+            } else {
+                intent.putExtra(EXTRA_STREAM_ENDPOINT, streaming.endpoint());
+                intent.putExtra(EXTRA_STREAM_HEADERS, streaming.headers());
+                intent.putExtra(EXTRA_STREAM_ITN, streaming.itn());
+                intent.putExtra(EXTRA_STREAM_PUNC, streaming.punctuation());
+                intent.putExtra(EXTRA_STREAM_DDC, streaming.ddc());
+                intent.putExtra(EXTRA_STREAM_BOOSTING, streaming.boostingTableId());
+            }
         }
         if (polish != null) {
             intent.putExtra(EXTRA_POLISH_ENDPOINT, polish.endpoint());
@@ -205,6 +224,14 @@ public final class VoiceRecognitionActivity extends Activity {
         active = new WeakReference<>(this);
         String requestId = getIntent().getStringExtra(EXTRA_REQUEST_ID);
         if (requestId != null) activeRequestId = requestId;
+        // 明确选了腾讯云但配置不可用时先提示，不能因为共享层没有给出可用配置就落到系统识别。
+        String tencentProblem = tencentSelectionProblem();
+        if (tencentProblem != null) {
+            diagnostic(DiagnosticEventKind.VOICE_FAILURE_RESPONSE);
+            fail(tencentProblem);
+            finishRequest();
+            return;
+        }
         // Only the platform recognizer needs the system service. A configured provider records
         // here, so a device without that service can still use voice input through one.
         if (!usesLocal() && !usesStreaming() && !usesProvider() && !available(this)) {
@@ -325,7 +352,23 @@ public final class VoiceRecognitionActivity extends Activity {
 
     /** Whether this request is the streaming protocol rather than an upload. */
     private boolean usesStreaming() {
-        return getIntent().getStringExtra(EXTRA_STREAM_ENDPOINT) != null;
+        return getIntent().getStringExtra(EXTRA_STREAM_ENDPOINT) != null
+            || getIntent().getBooleanExtra(EXTRA_STREAM_TENCENT, false);
+    }
+
+    /**
+     * 本机明确选了腾讯云、共享层却没有给出可用的流式配置时，返回固定的配置问题文案。
+     *
+     * <p>这条判断只在没有本机模型、流式会话和上传配置时成立；已安装的本地模型或既有离线回退
+     * 仍由原来的入口先处理，不会被它拦住。模型非法与凭据缺失分开提示，其他失败用保守文案。
+     */
+    private String tencentSelectionProblem() {
+        if (usesLocal() || usesStreaming() || usesProvider()) return null;
+        String directory = HostOptionsPolicy.readOption(getFilesDir(), "preferences_directory");
+        if (!TencentAsrCodec.isProvider(VoiceConfiguration.selectedProvider(directory))) return null;
+        String problem = VoiceConfiguration.tencentConfigurationProblem(directory);
+        // 确定选了腾讯云却在建连前拿不到可用配置时一律拒绝；没有具体字段问题时也不能退回系统识别。
+        return problem == null ? TencentAsrCodec.CONFIGURATION_UNAVAILABLE : problem;
     }
 
     /** Whether this request carries a provider configuration this host can actually speak. */
@@ -571,12 +614,17 @@ public final class VoiceRecognitionActivity extends Activity {
         diagnostic(DiagnosticEventKind.VOICE_ENGINE_STREAMING);
         showRecordingControls();
         Intent intent = getIntent();
+        String requestFormat = intent.getStringExtra(EXTRA_STREAM_REQUEST_FORMAT);
+        boolean tencent = intent.getBooleanExtra(EXTRA_STREAM_TENCENT, false);
         String endpoint = intent.getStringExtra(EXTRA_STREAM_ENDPOINT);
         String[] headers = intent.getStringArrayExtra(EXTRA_STREAM_HEADERS);
         boolean itn = intent.getBooleanExtra(EXTRA_STREAM_ITN, false);
         boolean punctuation = intent.getBooleanExtra(EXTRA_STREAM_PUNC, false);
         boolean ddc = intent.getBooleanExtra(EXTRA_STREAM_DDC, false);
         String boosting = intent.getStringExtra(EXTRA_STREAM_BOOSTING);
+        String preferencesDirectory = tencent
+            ? HostOptionsPolicy.readOption(getFilesDir(), "preferences_directory") : "";
+        String requestId = intent.getStringExtra(EXTRA_REQUEST_ID);
         streaming = new DoubaoRecognizer();
         if (providerWorker == null) providerWorker = Executors.newSingleThreadExecutor();
         DoubaoRecognizer running = streaming;
@@ -585,14 +633,48 @@ public final class VoiceRecognitionActivity extends Activity {
             String message = null;
             String notice = null;
             try {
-                text = running.recognize(endpoint, headers, itn, punctuation, ddc, boosting,
-                    null);
-                HttpAsrRecognizer.Failure interrupted = running.interruption();
-                if (interrupted != null) {
-                    diagnostic(VoiceFailurePolicy.diagnostic(interrupted));
-                    notice = VoiceFailurePolicy.interrupted(interrupted);
-                } else if (running.capped()) {
-                    notice = VoiceFailurePolicy.capped(DoubaoRecognizer.MAX_MILLIS);
+                String actualFormat = requestFormat;
+                String actualEndpoint = endpoint;
+                String[] actualHeaders = headers;
+                boolean actualItn = itn;
+                boolean actualPunctuation = punctuation;
+                boolean actualDdc = ddc;
+                String actualBoosting = boosting;
+                if (tencent) {
+                    // 设备旋转、进程恢复和权限等待都可能让旧签名过期；建连前从当前可信偏好重读一次，
+                    // 并确认用户仍然选了腾讯云。未配置或已换服务时直接拒绝，不落到系统识别。
+                    VoiceConfiguration fresh = VoiceConfiguration.read(preferencesDirectory, requestId);
+                    VoiceRecognitionActivity.Streaming freshStream = fresh.streaming();
+                    if (preferencesDirectory.isEmpty() || freshStream == null
+                            || !TencentAsrCodec.isProvider(fresh.provider())
+                            || !TencentAsrCodec.isRequestFormat(freshStream.requestFormat())) {
+                        diagnostic(DiagnosticEventKind.VOICE_FAILURE_RESPONSE);
+                        String problem = VoiceConfiguration.tencentConfigurationProblem(
+                            preferencesDirectory);
+                        // 纯校验通过却没有可用的流式配置，说明签名或解析失败，不能声称缺三项。
+                        message = problem == null
+                            ? TencentAsrCodec.CONFIGURATION_UNAVAILABLE : problem;
+                    } else {
+                        actualFormat = freshStream.requestFormat();
+                        actualEndpoint = freshStream.endpoint();
+                        actualHeaders = freshStream.headers();
+                        actualItn = freshStream.itn();
+                        actualPunctuation = freshStream.punctuation();
+                        actualDdc = freshStream.ddc();
+                        actualBoosting = freshStream.boostingTableId();
+                    }
+                }
+                if (message == null) {
+                    text = running.recognize(actualEndpoint, actualHeaders, actualFormat, actualItn,
+                        actualPunctuation, actualDdc, actualBoosting, null);
+                    HttpAsrRecognizer.Failure interrupted = running.interruption();
+                    if (interrupted != null) {
+                        diagnostic(VoiceFailurePolicy.diagnostic(interrupted));
+                        notice = VoiceFailurePolicy.interrupted(interrupted);
+                    } else if (running.capped()) {
+                        notice = VoiceFailurePolicy.capped(TencentAsrCodec.isRequestFormat(actualFormat)
+                            ? DoubaoRecognizer.TENCENT_MAX_MILLIS : DoubaoRecognizer.MAX_MILLIS);
+                    }
                 }
             } catch (HttpAsrRecognizer.Refused refused) {
                 diagnostic(VoiceFailurePolicy.diagnostic(refused.failure()));
@@ -711,8 +793,8 @@ public final class VoiceRecognitionActivity extends Activity {
     private void saveResult(String recognized) {
         File files = getFilesDir();
         String text = VoicePunctuation.apply(recognized, files == null ? VoicePunctuation.AUTO
-            : VoiceConfiguration.read(HostOptionsPolicy.readOption(files, "preferences_directory"),
-                getIntent().getStringExtra(EXTRA_REQUEST_ID)).punctuationMode());
+            : VoiceConfiguration.punctuationMode(
+                HostOptionsPolicy.readOption(files, "preferences_directory")));
         if (text != null && text.isEmpty() && recognized != null && !recognized.isEmpty()) {
             diagnostic(DiagnosticEventKind.VOICE_EMPTY);
             Toast.makeText(this, "没有识别到文字", Toast.LENGTH_SHORT).show();

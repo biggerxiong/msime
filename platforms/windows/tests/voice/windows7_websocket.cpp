@@ -44,6 +44,28 @@ int main(int argc, char** argv) {
       socket.close();
       check(!socket.send(packet), "send accepted after close");
     }
+    // 腾讯云的控制消息走文字模式：空头连接、分片 UTF-8 拼接，且同一连接上的二进制帧不会被当成文字。
+    {
+      Windows7WebSocket socket;
+      check(socket.connect(url + "/text-roundtrip", "", ca), "empty-header text handshake failed");
+      const std::string text = "\xE5\x90\x88\xE6\x88\x90 UTF-8 \xE6\x96\x87\xE5\xAD\x97";
+      const std::vector<std::uint8_t> packet(text.begin(), text.end());
+      check(socket.send(packet, true), "text send failed");
+      std::vector<std::uint8_t> result;
+      check(socket.receive(result, true) &&
+                std::string(result.begin(), result.end()) == text,
+            "fragmented UTF-8 text response mismatch");
+      socket.close();
+    }
+    {
+      Windows7WebSocket socket;
+      check(socket.connect(url + "/echo", headers, ca), "binary handshake failed");
+      const std::vector<std::uint8_t> packet{1, 2, 3, 4};
+      check(socket.send(packet), "binary send failed");
+      std::vector<std::uint8_t> result;
+      check(!socket.receive(result, true), "binary frame accepted as text");
+      socket.close();
+    }
     for (const auto* path : {"/oversize", "/text", "/close"}) {
       Windows7WebSocket socket;
       check(socket.connect(url + path, headers, ca), "bounded-response handshake failed");
@@ -51,7 +73,7 @@ int main(int argc, char** argv) {
       check(!socket.receive(result), "invalid, oversized or closed response accepted");
       socket.close();
     }
-    std::cout << "TLS trust, redirect refusal, binary fragments/ping, concurrent send/receive, cancellation and response bounds passed\n";
+    std::cout << "TLS trust, redirect refusal, binary fragments/ping, text fragments/empty headers, frame-type separation, concurrent send/receive, cancellation and response bounds passed\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n'; return 1;

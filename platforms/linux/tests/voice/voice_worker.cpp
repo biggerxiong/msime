@@ -1,5 +1,5 @@
-#include "../src/voice/VoiceAction.h"
-#include "../src/voice/VoiceWorker.h"
+#include "../../src/voice/VoiceAction.h"
+#include "../../src/voice/VoiceWorker.h"
 
 #include <atomic>
 #include <cassert>
@@ -15,12 +15,33 @@ int main() {
   assert(msime_voice_result_or_transcript("", "中间😀", "预编辑") == "中间😀");
   assert(msime_voice_result_or_transcript("", "", "预编辑") == "预编辑");
   assert(msime_voice_result_or_transcript("", "", "") == "");
+  // 普通 provider 仍可回退预览；腾讯只在显式最终结果上提交，空最终也不拿半句。
+  assert(msime_voice_result_or_transcript("", "中间😀", "预编辑", true) == "中间😀");
+  assert(msime_voice_result_or_transcript("", "中间😀", "预编辑", false) == "");
+  assert(msime_voice_result_or_transcript("", "", "预编辑", false) == "");
+  assert(msime_voice_result_or_transcript("最终", "中间", "预编辑", false) == "最终");
+  assert(msime_voice_requires_final_result("tencent"));
+  assert(!msime_voice_requires_final_result("doubao"));
+  assert(!msime_voice_requires_final_result("local"));
+  assert(!msime_voice_requires_final_result("openai"));
+  assert(msime_voice_stream_inline_enabled(true, "tencent"));
+  assert(msime_voice_stream_inline_enabled(true, "doubao"));
+  assert(msime_voice_stream_inline_enabled(true, "local"));
+  assert(!msime_voice_stream_inline_enabled(false, "tencent"));
+  assert(!msime_voice_stream_inline_enabled(true, "openai"));
+  assert(!msime_voice_stream_inline_enabled(true, "tencent", "legacy"));
   assert(std::string(msime_voice_provider_failure_notice("voice_dependency_missing:websockets")) ==
          "豆包语音需要 websockets 15 或更高版本，请安装 python3-websockets");
+  assert(std::string(msime_voice_provider_failure_notice("voice_dependency_missing:websockets", false)) ==
+         "豆包语音需要 websockets 15 或更高版本，请安装 python3-websockets");
+  assert(std::string(msime_voice_provider_failure_notice("voice_dependency_missing:websockets", true)) ==
+         "腾讯云语音需要 websockets 15 或更高版本，请安装 python3-websockets");
   assert(std::string(msime_voice_provider_failure_notice("voice_dependency_missing:recorder")) ==
          "未找到录音工具，请安装 pulseaudio-utils、pipewire-bin 或 alsa-utils");
   assert(std::string(msime_voice_provider_failure_notice("voice_dependency_missing:local_asr")) ==
          "本地语音识别组件无法加载，请重新安装输入法");
+  assert(std::string(msime_voice_provider_failure_notice("voice_dependency_missing:host_api")) ==
+         "腾讯云语音识别组件缺失，请重新安装输入法");
   assert(std::string(msime_voice_provider_failure_notice("")) ==
          "语音输入失败，请检查语音服务、麦克风及提供商配置后重试");
   assert(std::string(msime_voice_provider_failure_notice("voice_dependency_missing:token=secret")) ==

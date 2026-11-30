@@ -17,6 +17,7 @@ pub mod provider;
 pub mod provider_catalog;
 pub mod provider_settings;
 pub mod punctuation;
+pub mod tencent_asr;
 
 /// Whether a host supplied voice operation identifier fits the shared wire contract.
 pub fn is_valid_request_id(value: &str) -> bool {

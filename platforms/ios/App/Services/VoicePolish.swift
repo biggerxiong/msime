@@ -86,9 +86,9 @@ struct VoicePolishSettings: Equatable {
   /// The recognized text framed the way every host frames it, so the model treats it as data rather than instructions.
   static func userMessage(_ transcript: String) -> String { "<asr_text>\n\(transcript)\n</asr_text>" }
 
-  /// The `language` field of a transcription request: the language part of the tag, or nothing to let the service detect it. SiliconFlow's SenseVoice rejects the field, so it never gets one; Doubao's streaming protocol does not take one either.
+  /// The `language` field of a transcription request: the language part of the tag, or nothing to let the service detect it. SiliconFlow's SenseVoice rejects the field, so it never gets one; Doubao and Tencent streaming protocols do not take one either.
   func transcriptionLanguage(for provider: VoiceProviderPreset) -> String? {
-    guard provider != .siliconFlow, provider != .doubao, language != "auto" else { return nil }
+    guard provider != .siliconFlow, provider != .doubao, provider != .tencent, language != "auto" else { return nil }
     return language.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init)
   }
 }

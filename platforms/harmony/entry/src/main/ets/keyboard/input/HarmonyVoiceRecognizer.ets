@@ -2,8 +2,13 @@ import { speechRecognizer } from '@kit.CoreSpeechKit';
 import { VoiceRecognitionPolicy } from './VoiceRecognitionPolicy';
 import { HarmonyDoubaoRecognizer } from './HarmonyDoubaoRecognizer';
 import { HarmonyHttpAsrRecognizer } from './HarmonyHttpAsrRecognizer';
+import { HarmonyTencentRecognizer } from './HarmonyTencentRecognizer';
 import { HarmonyVoicePolisher } from './HarmonyVoicePolisher';
-import { DoubaoCredentialPolicy, VoiceInputConfiguration } from './VoiceInputConfiguration';
+import {
+  DoubaoCredentialPolicy,
+  TencentCredentialPolicy,
+  VoiceInputConfiguration,
+} from './VoiceInputConfiguration';
 import { HttpAsrConfigurationPolicy } from './HttpAsrConfigurationPolicy';
 import { HarmonyLocalAsrRecognizer, LocalAsrSpeechHandler } from './HarmonyLocalAsrRecognizer';
 import { HarmonyPcmCapture, PcmChunkHandler } from './HarmonyPcmCapture';
@@ -14,7 +19,7 @@ import { VoiceSessionPolicy } from './VoiceSessionPolicy';
 import { HarmonyPrivacyConsent } from '../../privacy/HarmonyPrivacyConsent';
 import { PrivacyConsentPolicy } from '../../privacy/PrivacyConsentPolicy';
 
-export type VoiceResultHandler = (text: string, final: boolean) => void;
+export type VoiceResultHandler = (text: string, final: boolean, silent?: boolean) => void;
 export type VoiceErrorHandler = (message: string) => void;
 /** 麦克风电平 0–1，不超过 10 Hz。 */
 export type VoiceLevelHandler = (level: number) => void;
@@ -30,6 +35,7 @@ export class HarmonyVoiceRecognizer {
   private resultHandler: VoiceResultHandler | undefined = undefined;
   private errorHandler: VoiceErrorHandler | undefined = undefined;
   private readonly doubao: HarmonyDoubaoRecognizer = new HarmonyDoubaoRecognizer();
+  private readonly tencent: HarmonyTencentRecognizer = new HarmonyTencentRecognizer();
   private readonly httpAsr: HarmonyHttpAsrRecognizer = new HarmonyHttpAsrRecognizer();
   private readonly polisher: HarmonyVoicePolisher = new HarmonyVoicePolisher();
   private readonly local: HarmonyLocalAsrRecognizer = new HarmonyLocalAsrRecognizer();
@@ -52,12 +58,16 @@ export class HarmonyVoiceRecognizer {
       const doubaoProvider: boolean = DoubaoCredentialPolicy.attempted(config);
       const doubaoMissing: string | null = DoubaoCredentialPolicy.missing(config);
       if (doubaoMissing !== null) throw new Error(doubaoMissing);
+      const tencentProvider: boolean = TencentCredentialPolicy.attempted(config);
+      const tencentMissing: string | null = TencentCredentialPolicy.missing(config);
+      if (tencentMissing !== null) throw new Error(tencentMissing);
       const httpProvider: boolean = HttpAsrConfigurationPolicy.supported(config.asr_provider);
-      // 豆包和 HTTP 识别把录音发给云端服务，没有隐私政策的授权就不开始；系统识别和本地模型照常可用。
-      if ((doubaoProvider || httpProvider) && !HarmonyPrivacyConsent.networkAllowed()) {
+      // 豆包、腾讯和 HTTP 识别把录音发给云端服务，没有隐私政策的授权就不开始；系统识别和本地模型照常可用。
+      if ((doubaoProvider || tencentProvider || httpProvider) && !HarmonyPrivacyConsent.networkAllowed()) {
         throw new Error(PrivacyConsentPolicy.KEYBOARD_REFUSED);
       }
       if (doubaoProvider && this.doubao.isActive()) throw new Error('豆包语音识别正在进行');
+      if (tencentProvider && this.tencent.isActive()) throw new Error('腾讯云语音识别正在进行');
       if (httpProvider && this.httpAsr.isActive()) throw new Error('语音识别正在进行');
       const localProvider: boolean = config.asr_provider === 'local';
       if (localProvider && this.local.isActive()) throw new Error('语音识别正在进行');
@@ -68,11 +78,11 @@ export class HarmonyVoiceRecognizer {
       // 各识别器共用麦克风，键盘只能有一个录音会话；必须检查全部提供方，避免配置切换时旧会话仍在上传或解码，而新提供方又开始录音。
       if (!VoiceSessionPolicy.canStart(this.doubao.isActive(), this.httpAsr.isActive(),
         this.local.isActive(), this.capture.isActive(),
-        this.engine !== undefined && this.engine.isBusy())) {
+        this.engine !== undefined && this.engine.isBusy(), this.tencent.isActive())) {
         throw new Error('语音识别正在进行');
       }
-      if (config.asr_provider !== 'doubao' && !httpProvider && !localProvider && config.asr_provider !== 'system'
-        && config.asr_provider.length > 0) {
+      if (config.asr_provider !== 'doubao' && !tencentProvider && !httpProvider && !localProvider
+        && config.asr_provider !== 'system' && config.asr_provider.length > 0) {
         throw new Error('当前 Harmony 尚未支持该云端语音服务');
       }
       if (this.engine !== undefined && this.engine.isBusy()) {
@@ -83,12 +93,16 @@ export class HarmonyVoiceRecognizer {
       this.lastResultText = '';
       this.finalDelivered = false;
       this.polishGeneration += 1;
-      const deliver: VoiceResultHandler = (text: string, final: boolean): void => {
-        this.deliver(config, text, final);
+      const deliver: VoiceResultHandler = (text: string, final: boolean, silent?: boolean): void => {
+        this.deliver(config, text, final, silent);
       };
       const meter: PcmChunkHandler | undefined = this.levelMeter(onLevel);
       if (doubaoProvider) {
         await this.doubao.start(config, deliver, onError, meter);
+        return;
+      }
+      if (tencentProvider) {
+        await this.tencent.start(config, deliver, onError, meter);
         return;
       }
       if (httpProvider) {
@@ -195,6 +209,10 @@ export class HarmonyVoiceRecognizer {
       this.doubao.stop();
       return;
     }
+    if (this.tencent.isActive()) {
+      this.tencent.stop();
+      return;
+    }
     if (this.httpAsr.isActive()) {
       this.httpAsr.stop();
       return;
@@ -219,6 +237,7 @@ export class HarmonyVoiceRecognizer {
     this.polishGeneration += 1;
     this.polisher.cancel();
     this.doubao.cancel();
+    this.tencent.cancel();
     this.httpAsr.cancel();
     this.local.cancel();
     this.cancelSystemSession();
@@ -230,6 +249,7 @@ export class HarmonyVoiceRecognizer {
     this.polishGeneration += 1;
     this.polisher.cancel();
     this.doubao.shutdown();
+    this.tencent.shutdown();
     this.httpAsr.shutdown();
     this.local.shutdown();
     try {
@@ -299,7 +319,8 @@ export class HarmonyVoiceRecognizer {
     this.sessionId = '';
   }
 
-  private deliver(config: VoiceInputConfiguration, text: string, final: boolean): void {
+  private deliver(config: VoiceInputConfiguration, text: string, final: boolean,
+                  silent: boolean = false): void {
     const handler: VoiceResultHandler | undefined = this.resultHandler;
     if (handler === undefined) return;
     const normalized: string = VoiceRecognitionPolicy.result(text);
@@ -310,18 +331,21 @@ export class HarmonyVoiceRecognizer {
     }
     if (this.finalDelivered) return;
     this.finalDelivered = true;
-    const finalText: string = normalized.length > 0 ? normalized : this.lastResultText;
+    // 腾讯云共享解码器已按分句返回全文，空 final 是合法结果，不再用本会话的 partial 顶替。
+    const finalText: string = normalized.length > 0
+      ? normalized
+      : (config.asr_provider === 'tencent' ? '' : this.lastResultText);
     if (finalText.length === 0 || (!config.polish_enabled && !config.polish_text)) {
-      handler(finalText, true);
+      handler(finalText, true, silent);
       return;
     }
     const polishGeneration: number = ++this.polishGeneration;
     void this.polisher.polish(config, finalText).then((polished: string | null): void => {
       if (polishGeneration !== this.polishGeneration || this.resultHandler === undefined) return;
-      handler(polished ?? finalText, true);
+      handler(polished ?? finalText, true, false);
     }).catch((): void => {
       if (polishGeneration === this.polishGeneration && this.resultHandler !== undefined) {
-        handler(finalText, true);
+        handler(finalText, true, false);
       }
     });
   }

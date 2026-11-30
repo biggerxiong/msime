@@ -33,6 +33,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "doubao_stream_endpoints": DOUBAO_STREAM_ENDPOINTS,
     });
     let generated = format!("{}\n", serde_json::to_string_pretty(&catalog)?);
+    // React 设置页没有腾讯云的三项凭据输入，按仓库规则不新增设置，只从这个静态文件里滤掉；
+    // 共享 Rust、Linux Python 和 C++ 目录仍保留完整目录。
+    let mut react_catalog = catalog.clone();
+    if let Some(asr) = react_catalog["asr"].as_array_mut() {
+        asr.retain(|preset| preset["id"] != "tencent");
+    }
+    let react_generated = format!("{}\n", serde_json::to_string_pretty(&react_catalog)?);
     let args: Vec<_> = std::env::args().skip(1).collect();
     let write = match args.as_slice() {
         [] => {
@@ -113,7 +120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (relative, content, semantic) in [
         (
             "packages/ui/src/voice/voice-provider-catalog.json",
-            generated,
+            react_generated,
             true,
         ),
         (
@@ -134,7 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             let committed = std::fs::read_to_string(path)?;
             let matches = if semantic {
-                catalog == serde_json::from_str::<serde_json::Value>(&committed)?
+                react_catalog == serde_json::from_str::<serde_json::Value>(&committed)?
             } else {
                 committed == content
             };

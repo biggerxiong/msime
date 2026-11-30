@@ -412,6 +412,36 @@ public final class NativeClient {
         return TextPolicy.utf8(doubaoDecodeFrameRaw(frame));
     }
 
+    /** 与头文件 {@code MSIME_TENCENT_ASR_DECODE_REQUEST_MAX_BYTES} 一致：1 MiB 原始消息转义后约两倍，再加有界历史。 */
+    public static final int TENCENT_ASR_DECODE_REQUEST_LIMIT = 2 * 1_048_576 + 256 * 1024;
+    /** 与 {@code msime_client_tencent_asr_configuration_issue} 的请求上限一致。 */
+    public static final int TENCENT_ASR_CONFIGURATION_REQUEST_LIMIT = 32 * 1024;
+
+    /**
+     * 解码一帧腾讯云混元流式识别消息，并按句 index 合并分句。请求是
+     * {@code {"segments":[{"text","stable"}],"message":"…"}}，转写全文和请求都属于敏感数据，
+     * 不得记录、缓存或写进日志；返回值的 {@code error_code} 非 null 时表示错误帧，不含服务端正文。
+     *
+     * <p>外层 JSON 上限独立于 1 MiB 的原始消息上限：合法的原始消息在 JSON 里会被再转义，
+     * 解析出的 {@code message} 仍由共享解码器限制在 1 MiB。
+     */
+    public static String tencentAsrDecodeMessage(String requestJson) {
+        if (requestJson == null) throw new IllegalArgumentException("Missing Tencent ASR request");
+        byte[] payload = utf8(requestJson);
+        if (payload.length > TENCENT_ASR_DECODE_REQUEST_LIMIT)
+            throw new IllegalArgumentException("Tencent ASR request is too large");
+        return TextPolicy.utf8(tencentAsrDecodeMessageRaw(payload));
+    }
+
+    /** 腾讯云三项凭据与模型名的纯校验；不签名、不联网，失败不回显输入。 */
+    public static String tencentAsrConfigurationIssue(String requestJson) {
+        if (requestJson == null) throw new IllegalArgumentException("Missing Tencent ASR request");
+        byte[] payload = utf8(requestJson);
+        if (payload.length > TENCENT_ASR_CONFIGURATION_REQUEST_LIMIT)
+            throw new IllegalArgumentException("Tencent ASR request is too large");
+        return TextPolicy.utf8(tencentAsrConfigurationIssueRaw(payload));
+    }
+
     /** The Doubao session's opening frame, or null when the shared builder refused the options. */
     public static byte[] doubaoStartFrame(boolean itn, boolean punctuation, boolean ddc,
                                           String boostingTableId) {
@@ -1234,6 +1264,8 @@ public final class NativeClient {
     private static native byte[] cloudClipboardWebDavProbeRaw(byte[] request);
     private static native byte[] dictionarySyncRaw(byte[] request);
     private static native byte[] doubaoDecodeFrameRaw(byte[] frame);
+    private static native byte[] tencentAsrDecodeMessageRaw(byte[] request);
+    private static native byte[] tencentAsrConfigurationIssueRaw(byte[] request);
     private static native byte[] doubaoStartFrameRaw(boolean itn, boolean punctuation, boolean ddc,
         byte[] boostingTableId);
     private static native byte[] doubaoAudioFrameRaw(int sequence, byte[] pcm, int length,

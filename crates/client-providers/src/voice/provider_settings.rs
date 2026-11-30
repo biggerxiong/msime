@@ -98,9 +98,24 @@ pub fn provider_update(
             .find(|preset| preset.id == provider)
             .map(|preset| (preset.endpoint, preset.model))
     };
+    // 腾讯只使用固定的官方地址和预设模型：进入时强制替换，离开时也不把它的地址和模型带给其他
+    // 服务。其他服务的切换语义保持不变；Clear 仍然只是明确清空。
+    let tencent_recognition = matches!(service, ProviderService::Asr);
+    let entering_tencent =
+        tencent_recognition && provider == "tencent" && current.provider != "tencent";
+    let leaving_tencent =
+        tencent_recognition && provider != "tencent" && current.provider == "tencent";
     let (endpoint, model) = match field_policy {
         ProviderFieldPolicy::Clear if provider != current.provider => (Some(""), Some("")),
         ProviderFieldPolicy::Clear => (None, None),
+        ProviderFieldPolicy::FillDefaults if entering_tencent => (
+            Some(super::tencent_asr::DEFAULT_ENDPOINT),
+            Some(super::tencent_asr::DEFAULT_MODEL),
+        ),
+        ProviderFieldPolicy::FillDefaults if leaving_tencent => {
+            let (endpoint, model) = defaults.unwrap_or(("", ""));
+            (Some(endpoint), Some(model))
+        }
         ProviderFieldPolicy::FillDefaults => (
             defaults.and_then(|(endpoint, _)| {
                 fill_if_default(&current.endpoint, endpoint, table, |preset| preset.endpoint)

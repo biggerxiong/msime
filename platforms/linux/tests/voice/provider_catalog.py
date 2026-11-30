@@ -40,6 +40,7 @@ EXPECTED = {
         "mistral",
         "openai",
         "siliconflow",
+        "tencent",
         "zhipu"
     ],
     "polish": [
@@ -60,6 +61,7 @@ EXPECTED = {
             "openai": "whisper-1",
             "groq": "whisper-large-v3-turbo",
             "siliconflow": "FunAudioLLM/SenseVoiceSmall",
+            "tencent": "Hy-ASR-3.0-preview",
             "doubao": "",
             "everyapi": "volc.seedasr.sauc.duration",
             "mistral": "voxtral-mini-latest",
@@ -87,6 +89,7 @@ EXPECTED = {
             "openai": "https://api.openai.com/v1/audio/transcriptions",
             "groq": "https://api.groq.com/openai/v1/audio/transcriptions",
             "siliconflow": "https://api.siliconflow.cn/v1/audio/transcriptions",
+            "tencent": "wss://asr.cloud.tencent.com/asr/v2",
             "everyapi": "https://api.everyapi.ai/v1/audio/transcriptions",
             "mistral": "https://api.mistral.ai/v1/audio/transcriptions",
             "bailian": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
@@ -135,6 +138,7 @@ class ProviderCatalog(unittest.TestCase):
         self.assertEqual(actual, EXPECTED)
         self.assertNotIn("local", voice.ASR_PROVIDERS)
         self.assertNotIn("doubao", voice.REQUEST_FORMATS)
+        self.assertNotIn("tencent", voice.REQUEST_FORMATS)
         self.assertNotIn("local", voice.REQUEST_FORMATS)
 
     def test_real_configuration_and_requests_use_the_generated_catalog(self):

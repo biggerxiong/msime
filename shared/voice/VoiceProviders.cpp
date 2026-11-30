@@ -76,6 +76,9 @@ std::string default_asr_endpoint(std::string_view provider) {
     return "https://api.minimax.cn/v1/speech_to_text";
   if (id == "doubao")
     return "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
+  // 腾讯云只使用官方基地址；签名在每次开始识别时现取，地址不来自用户配置。
+  if (id == "tencent")
+    return "wss://asr.cloud.tencent.com/asr/v2";
   if (id == "custom")
     return {};
   // Keep unknown legacy values on the HTTP provider fallback used by the
@@ -101,6 +104,8 @@ std::string default_asr_model(std::string_view provider) {
     return "glm-asr";
   if (id == "minimax")
     return "asr-1.0";
+  if (id == "tencent")
+    return "Hy-ASR-3.0-preview";
   if (id == "doubao" || id == "custom")
     return {};
   return "FunAudioLLM/SenseVoiceSmall";
@@ -110,6 +115,8 @@ std::string asr_request_format(std::string_view provider) {
   const auto id = normalize_voice_provider(provider);
   if (id == "doubao")
     return "doubao_websocket";
+  if (id == "tencent")
+    return "tencent_websocket";
   if (id == "openai" || id == "groq" || id == "siliconflow" || id == "everyapi" ||
       id == "mistral" || id == "zhipu" || id == "minimax" || id == "custom")
     return "multipart";
@@ -202,6 +209,9 @@ bool secure_voice_endpoint(std::string_view endpoint, bool websocket) {
 }
 std::string resolved_asr_endpoint(std::string_view provider,
                                   std::string_view configured_endpoint) {
+  // 腾讯的地址是签名出来的官方地址，任何存着的地址（包括以前别的服务的）都不参与路由。
+  if (normalize_voice_provider(provider) == "tencent")
+    return default_asr_endpoint(provider);
   const bool doubao = is_doubao_asr_provider(provider);
   if (configured_endpoint.empty() ||
       (voice_endpoint_is_websocket(configured_endpoint) != doubao))
@@ -401,6 +411,9 @@ std::string recognize_cloud_asr(
   if (samples.empty())
     return {};
   const auto id = normalize_voice_provider(provider);
+  // 腾讯是 WebSocket 流式，没有 multipart 上传；误走这条批处理路径会把录音和凭据发错形状。
+  if (asr_request_format(id) == "tencent_websocket")
+    throw VoiceError("Tencent ASR is a streaming provider");
   if (endpoint.empty() || model.empty() || token.empty())
     throw VoiceError("Voice endpoint, model and token are required");
   if (cancelled && cancelled->load())

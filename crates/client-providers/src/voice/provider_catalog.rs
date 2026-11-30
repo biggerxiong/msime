@@ -112,6 +112,14 @@ pub const ASR_PROVIDERS: &[VoiceProviderPreset] = &[
         documentation: "https://platform.minimax.cn/docs/api-reference/speech-to-text",
     },
     VoiceProviderPreset {
+        id: "tencent",
+        title: "腾讯云 · 混元",
+        endpoint: "wss://asr.cloud.tencent.com/asr/v2",
+        model: "Hy-ASR-3.0-preview",
+        models: &["Hy-ASR-3.0-preview", "16k_zh_en", "16k_zh"],
+        documentation: "https://cloud.tencent.com/document/product/1093/135476",
+    },
+    VoiceProviderPreset {
         id: "custom",
         title: "自定义",
         endpoint: "",

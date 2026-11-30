@@ -67,3 +67,17 @@ test("does not render an unavailable or non-service ASR test", () => {
   expect(credentialTestControl).not.toHaveBeenCalled();
   expect(screen.queryByRole("button")).toBeNull();
 });
+
+test("never sends Tencent through the generic ASR probe", () => {
+  const credentialTestControl = vi.fn(() => <button type="button">测试</button>);
+  render(
+    <VoiceAsrServiceTestSection
+      available
+      voiceInput={{ ...voiceInput, asr_provider: "tencent" }}
+      doubaoAuthMode="api_key"
+      credentialTestControl={credentialTestControl}
+    />,
+  );
+  expect(credentialTestControl).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button")).toBeNull();
+});

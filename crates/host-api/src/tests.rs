@@ -26027,3 +26027,254 @@ fn local_reporting_consent_alone_does_not_schedule_an_engine_rebuild() {
     requested.learning = !requested.learning;
     assert!(session_preferences_differ(&requested, &without));
 }
+
+/// 腾讯云签名的 C ABI 行为：只连官方路径、两次请求的 `nonce`/`voice_id` 不同、返回不回显
+/// `SecretKey`，分句跨帧保留稳态句，错误帧不携带服务端正文或历史转写。
+#[test]
+fn tencent_asr_ffi_keeps_signed_urls_and_decoded_segments_secret_safe() {
+    let app_id = "1259220000";
+    let secret_id = "AKIDsynthetic_Secret-Id";
+    let secret_key = "synthetic-tencent-secret-key";
+    let signed_request = json!({
+        "app_id": app_id,
+        "secret_id": secret_id,
+        "secret_key": secret_key,
+        "model": "",
+        "enable_itn": true,
+        "enable_punc": true,
+    })
+    .to_string();
+    let sign = |request: &str| {
+        read(unsafe { msime_client_tencent_asr_websocket_url(request.as_ptr(), request.len()) })
+    };
+    let query = |url: &str| -> Vec<(String, String)> {
+        url.split_once('?')
+            .expect("signed URL has a query")
+            .1
+            .split('&')
+            .map(|pair| {
+                let (key, value) = pair.split_once('=').unwrap();
+                (key.to_owned(), value.to_owned())
+            })
+            .collect()
+    };
+    let field = |pairs: &[(String, String)], key: &str| {
+        pairs
+            .iter()
+            .find(|(name, _)| name == key)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .1
+            .clone()
+    };
+
+    let first = sign(&signed_request);
+    assert_eq!(first["ok"], true, "{first}");
+    let first_url = first["value"]["url"].as_str().unwrap();
+    assert!(first_url.starts_with("wss://asr.cloud.tencent.com/asr/v2/1259220000?"));
+    assert!(first_url.contains("engine_model_type=Hy-ASR-3.0-preview"));
+    assert!(!first.to_string().contains(secret_key));
+    let first_query = query(first_url);
+    assert_eq!(field(&first_query, "secretid"), secret_id);
+    assert_eq!(field(&first_query, "needvad"), "1");
+    assert!(field(&first_query, "signature").len() > 16);
+    let first_nonce = field(&first_query, "nonce");
+    let first_voice_id = field(&first_query, "voice_id");
+    assert!(!first_nonce.is_empty() && first_nonce.len() <= 10);
+    assert!(first_nonce.bytes().all(|byte| byte.is_ascii_digit()));
+
+    let second = sign(&signed_request);
+    assert_eq!(second["ok"], true, "{second}");
+    let second_query = query(second["value"]["url"].as_str().unwrap());
+    assert_ne!(field(&second_query, "nonce"), first_nonce);
+    assert_ne!(field(&second_query, "voice_id"), first_voice_id);
+
+    // 纯配置校验：空模型回退默认值仍然可用，非法模型与三类凭据分别报告，且不回显输入。
+    let configuration_issue = |request: &str| {
+        read(unsafe {
+            msime_client_tencent_asr_configuration_issue(request.as_ptr(), request.len())
+        })
+    };
+    let valid_configuration = json!({
+        "app_id": app_id,
+        "secret_id": secret_id,
+        "secret_key": secret_key,
+        "model": "",
+    })
+    .to_string();
+    let valid_issue = configuration_issue(&valid_configuration);
+    assert_eq!(valid_issue["ok"], true, "{valid_issue}");
+    assert_eq!(valid_issue["value"]["issue"], Value::Null);
+    let default_model_issue = configuration_issue(
+        &json!({"app_id": app_id, "secret_id": secret_id, "secret_key": secret_key}).to_string(),
+    );
+    assert_eq!(default_model_issue["value"]["issue"], Value::Null);
+    for (request, expected) in [
+        (
+            json!({"secret_id": secret_id, "secret_key": secret_key}),
+            "app_id",
+        ),
+        (
+            json!({"app_id": app_id, "secret_key": secret_key}),
+            "secret_id",
+        ),
+        (
+            json!({"app_id": app_id, "secret_id": secret_id}),
+            "secret_key",
+        ),
+        (
+            json!({
+                "app_id": app_id,
+                "secret_id": secret_id,
+                "secret_key": secret_key,
+                "model": "bad model",
+            }),
+            "model",
+        ),
+        (
+            json!({
+                "app_id": "AKID-not-numeric",
+                "secret_id": secret_id,
+                "secret_key": secret_key,
+                "model": "bad model",
+            }),
+            "app_id",
+        ),
+    ] {
+        let issue = configuration_issue(&request.to_string());
+        assert_eq!(issue["ok"], true, "{issue}");
+        assert_eq!(issue["value"]["issue"], expected);
+    }
+    let broken_configuration = configuration_issue(secret_key);
+    assert_eq!(broken_configuration["ok"], false);
+    assert_eq!(
+        broken_configuration["error"],
+        "invalid Tencent ASR configuration"
+    );
+    assert!(!broken_configuration.to_string().contains(secret_key));
+
+    // 非官方地址被拒绝，错误里不回显 AppID、SecretID、SecretKey 或自定义主机。
+    let invalid = sign(
+        &json!({
+            "endpoint":"wss://evil.example/asr/v2",
+            "app_id": app_id,
+            "secret_id": secret_id,
+            "secret_key": secret_key,
+        })
+        .to_string(),
+    );
+    assert_eq!(invalid["ok"], false);
+    assert_eq!(invalid["error"], "invalid Tencent ASR configuration");
+    let invalid_text = invalid.to_string();
+    for private in [secret_key, secret_id, app_id, "evil.example"] {
+        assert!(!invalid_text.contains(private), "{private}");
+    }
+
+    let decode = |segments: &Value, message: &str| {
+        let request = json!({"segments": segments, "message": message}).to_string();
+        read(unsafe { msime_client_tencent_asr_decode_message(request.as_ptr(), request.len()) })
+    };
+
+    let handshake = decode(
+        &json!([]),
+        r#"{"code":0,"message":"success","voice_id":"fixture"}"#,
+    );
+    assert_eq!(handshake["ok"], true, "{handshake}");
+    assert_eq!(handshake["value"]["handshake"], true);
+    assert_eq!(handshake["value"]["segments"], json!([]));
+
+    let first_segment = decode(
+        &handshake["value"]["segments"],
+        r#"{"code":0,"result":{"index":0,"slice_type":2,"voice_text_str":"你好"}}"#,
+    );
+    assert_eq!(
+        first_segment["value"]["segments"],
+        json!([{"text":"你好","stable":true}])
+    );
+    let next_partial = decode(
+        &first_segment["value"]["segments"],
+        r#"{"code":0,"result":{"index":1,"slice_type":1,"voice_text_str":"世"}}"#,
+    );
+    assert_eq!(
+        next_partial["value"]["segments"],
+        json!([{"text":"你好","stable":true},{"text":"世","stable":false}])
+    );
+    let next_final = decode(
+        &next_partial["value"]["segments"],
+        r#"{"code":0,"final":1,"result":{"index":1,"slice_type":2,"voice_text_str":"世界"}}"#,
+    );
+    assert_eq!(
+        next_final["value"]["segments"],
+        json!([{"text":"你好","stable":true},{"text":"世界","stable":true}])
+    );
+    assert_eq!(next_final["value"]["last"], true);
+    assert_eq!(next_final["value"]["text"], "你好世界");
+
+    // 错误帧只回数字错误码，不带服务端正文，也不回传之前解出的转写。
+    let error = decode(
+        &next_final["value"]["segments"],
+        r#"{"code":4002,"message":"synthetic-diagnostic"}"#,
+    );
+    assert_eq!(error["ok"], true, "{error}");
+    assert_eq!(error["value"]["error_code"], 4002);
+    assert_eq!(error["value"]["segments"], json!([]));
+    assert_eq!(error["value"]["text"], "");
+    let error_text = error.to_string();
+    for private in ["你好", "世界", "synthetic-diagnostic"] {
+        assert!(!error_text.contains(private), "{private}");
+    }
+
+    // 解不开的消息只返回固定错误，不回显消息内容（这里就是 SecretKey）。
+    let invalid_decode = decode(&json!([]), secret_key);
+    assert_eq!(invalid_decode["ok"], false);
+    assert!(!invalid_decode.to_string().contains(secret_key));
+
+    // 原始合法消息正好 1 MiB，转义后的外层 JSON 超过旧的 1 MiB 请求上限，仍要能解码。
+    let prefix =
+        r#"{"code":0,"result":{"index":0,"slice_type":2,"voice_text_str":"你好"},"padding":""#;
+    let suffix = r#""}"#;
+    let padded_frame = |width: usize| {
+        let available = width - prefix.len() - suffix.len();
+        let units = available / 2;
+        let mut padding = "\\\"".repeat(units);
+        padding.push_str(&"x".repeat(available - padding.len()));
+        let message = format!("{prefix}{padding}{suffix}");
+        assert_eq!(message.len(), width);
+        message
+    };
+    let boundary_message = padded_frame(1_048_576);
+    let boundary_request = json!({
+        "segments": [{"text": "x".repeat(10_000), "stable": true}],
+        "message": boundary_message,
+    })
+    .to_string();
+    assert!(boundary_request.len() > 1_048_576);
+    assert!(boundary_request.len() < 2 * 1_048_576 + 256 * 1024);
+    let boundary = read(unsafe {
+        msime_client_tencent_asr_decode_message(boundary_request.as_ptr(), boundary_request.len())
+    });
+    assert_eq!(boundary["ok"], true, "{}", boundary["error"]);
+    assert_eq!(boundary["value"]["text"], "你好");
+    assert_eq!(
+        boundary["value"]["segments"],
+        json!([{"text":"你好","stable":true}])
+    );
+
+    // 解析后的原始消息多 1 字节仍然拒绝，外层上限不能放宽解码器的 1 MiB 边界。
+    let oversized_message = padded_frame(1_048_577);
+    let oversized_raw = decode(&json!([]), &oversized_message);
+    assert_eq!(oversized_raw["ok"], false);
+    assert_eq!(oversized_raw["error"], "Tencent ASR message exceeds bound");
+
+    // 外层 JSON 自己超过独立上限时在解析前拒绝；错误不回显请求内容。
+    let outer_limit = 2 * 1_048_576 + 256 * 1024;
+    let oversized_outer = format!(
+        r#"{{"segments":[],"message":"{}"}}"#,
+        "\\\"".repeat(outer_limit / 2)
+    );
+    assert!(oversized_outer.len() > outer_limit);
+    let oversized_outer = read(unsafe {
+        msime_client_tencent_asr_decode_message(oversized_outer.as_ptr(), oversized_outer.len())
+    });
+    assert_eq!(oversized_outer["ok"], false);
+    assert_eq!(oversized_outer["error"], "invalid voice request buffer");
+}

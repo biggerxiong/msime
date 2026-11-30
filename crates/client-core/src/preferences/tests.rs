@@ -2022,6 +2022,8 @@ fn ai_assistant_without_a_provider_key_loads_with_the_default_provider() {
 fn every_reachable_voice_provider_validates_and_others_are_rejected_on_save() {
     // 阿里云百炼（#6017）走整句识别，id 是 `bailian`。
     assert!(ASR_PROVIDERS.contains(&"bailian"));
+    // 腾讯云混元流式识别（#6018）走 WebSocket，id 是 `tencent`。
+    assert!(ASR_PROVIDERS.contains(&"tencent"));
     for provider in ASR_PROVIDERS {
         let preferences = Preferences {
             voice_input: VoiceInputPreferences {
@@ -2071,6 +2073,54 @@ fn every_reachable_voice_provider_validates_and_others_are_rejected_on_save() {
         ..Preferences::default()
     };
     assert!(preferences.validate().is_err());
+}
+
+#[test]
+fn tencent_voice_credentials_follow_the_signing_rules() {
+    let configured = |app_id: &str, secret_id: &str| {
+        let mut preferences = Preferences::default();
+        preferences.voice_input.asr_provider = "tencent".into();
+        preferences.voice_input.tencent_app_id = app_id.into();
+        preferences.voice_input.tencent_secret_id = secret_id.into();
+        preferences
+    };
+    let app_id = "1259220000";
+    let secret_id = "AKIDsynthetic_Secret-Id";
+    assert!(configured(app_id, secret_id).validate().is_ok());
+    // 请求比较先 `trim`，偏好里的空白不算内容。
+    assert!(configured(" 1259220000 ", " AKIDsynthetic_Secret-Id ")
+        .validate()
+        .is_ok());
+    // 未填写时两项都为空，仍可保存其他识别服务的偏好。
+    assert!(configured("", "").validate().is_ok());
+    let long_app_id = "1".repeat(65);
+    let long_secret_id = "a".repeat(257);
+    for (app_id, secret_id) in [
+        ("AKID1259220000", secret_id),
+        ("12 59", secret_id),
+        ("12/59", secret_id),
+        ("１２５９", secret_id),
+        (long_app_id.as_str(), secret_id),
+        (app_id, "secret id"),
+        (app_id, "secret/id"),
+        (app_id, "secret\u{7}id"),
+        (app_id, long_secret_id.as_str()),
+    ] {
+        assert!(
+            matches!(
+                configured(app_id, secret_id).validate(),
+                Err(PreferencesError::InvalidVoiceInput)
+            ),
+            "{app_id} {secret_id} should be rejected"
+        );
+    }
+    // 空字段不写进文档，非空字段照常序列化，方便逐项保存。
+    let document = serde_json::to_value(Preferences::default()).unwrap();
+    assert!(document["voice_input"].get("tencent_app_id").is_none());
+    assert!(document["voice_input"].get("tencent_secret_id").is_none());
+    let document = serde_json::to_value(configured(app_id, secret_id)).unwrap();
+    assert_eq!(document["voice_input"]["tencent_app_id"], app_id);
+    assert_eq!(document["voice_input"]["tencent_secret_id"], secret_id);
 }
 
 #[test]

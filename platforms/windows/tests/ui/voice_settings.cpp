@@ -21,6 +21,7 @@ const std::vector<ProviderDefaults> &asr_provider_defaults() {
       {L"everyapi", L"https://api.everyapi.ai/v1/audio/transcriptions", L"volc.seedasr.sauc.duration", {}, L"", L"EveryAPI"},
       {L"mistral", L"https://api.mistral.ai/v1/audio/transcriptions", L"voxtral-mini-latest", {}, L"", L"Mistral · Voxtral"},
       {L"bailian", L"https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", L"qwen3-asr-flash", {}, L"", L"阿里云百炼 · 千问"},
+      {L"tencent", L"wss://asr.cloud.tencent.com/asr/v2", L"Hy-ASR-3.0-preview", {L"Hy-ASR-3.0-preview", L"16k_zh_en", L"16k_zh"}, L"", L"腾讯云 · 混元"},
       {L"system", L"", L"", {}, L"", L"Windows 系统识别"},
       {L"local", L"", L"", {}, L"", L"本地模型（离线）"},
   };
@@ -42,15 +43,17 @@ std::wstring_view asr_default(std::wstring_view provider, bool endpoint) {
 } // namespace
 
 int main() {
-  // 共享页的服务列表：七个云服务，Windows 再加系统识别和本地模型。
+  // 共享页的服务列表：云端服务（含腾讯云混元），Windows 再加系统识别和本地模型。
   const auto choices = asr_provider_choices(asr_provider_defaults());
-  check(choices.size() == 9 && choices.front().value == L"doubao" &&
-            choices[6].value == L"bailian" && choices[7].value == L"system" &&
-            choices[7].label == L"Windows 系统识别" && choices[8].value == L"local",
+  check(choices.size() == 10 && choices.front().value == L"doubao" &&
+            choices[6].value == L"bailian" && choices[7].value == L"tencent" &&
+            choices[8].value == L"system" &&
+            choices[8].label == L"Windows 系统识别" && choices[9].value == L"local",
         "the Windows recognition list");
   check(is_asr_service_provider(asr_provider_defaults(), L"bailian") && is_asr_service_provider(asr_provider_defaults(), L"doubao") &&
+            is_asr_service_provider(asr_provider_defaults(), L"tencent") &&
             !is_asr_service_provider(asr_provider_defaults(), L"system") && !is_asr_service_provider(asr_provider_defaults(), L"local"),
-        "service providers are the seven cloud ones");
+        "service providers are the cloud ones");
 
   // 新目录的值直接影响选项和回退，不依赖编译进界面的服务名单。
   const std::vector<ProviderDefaults> catalog{
@@ -106,6 +109,15 @@ int main() {
             !asr_advanced_changed(asr_provider_defaults(), L"openai", asr_default(L"openai", true), L"") &&
             asr_advanced_changed(asr_provider_defaults(), L"openai", L"https://example.invalid/v1", L""),
         "only Doubao reads the resource ID; other services compare their own default address");
+  // 腾讯云地址固定，旧服务留下的地址不展开「更多选项」，也不能被设置页或测试当成腾讯的接口。
+  check(!asr_advanced_changed(asr_provider_defaults(), L"tencent", L"https://api.openai.com/v1/audio/transcriptions", L"") &&
+            !asr_address_editable(L"tencent") && asr_address_editable(L"openai") &&
+            asr_test_endpoint(L"tencent", L"https://api.openai.com/v1/audio/transcriptions",
+                              asr_provider_defaults()) == L"wss://asr.cloud.tencent.com/asr/v2" &&
+            asr_test_endpoint(L"tencent", L"", {}) == L"wss://asr.cloud.tencent.com/asr/v2" &&
+            asr_test_endpoint(L"openai", L"https://example.invalid/v1", asr_provider_defaults()) ==
+                L"https://example.invalid/v1",
+        "Tencent keeps the official endpoint and never reuses another service's address");
 
   // 「测试豆包识别配置」的资源 ID 与 Server 录音时一样回退到出厂值。
   check(doubao_test_resource_id(L"") == L"volc.seedasr.sauc.duration" &&
@@ -162,12 +174,124 @@ int main() {
   // 令牌标签与测试按钮。
   check(asr_token_label(L"doubao", doubao_auth_mode(L"")) == L"Doubao API Key" &&
             asr_token_label(L"doubao", L"legacy") == L"识别 API Token" &&
-            asr_token_label(L"openai", L"api_key") == L"识别 API Token",
+            asr_token_label(L"openai", L"api_key") == L"识别 API Token" &&
+            asr_token_label(L"tencent", L"api_key") == L"SecretKey",
         "token labels");
+  // 腾讯云的 SecretKey 与 Server 读取同一优先级：按原始键顺序看分槽，跳过非字符串；首个字符串（即使空串）优先于平坦值。
+  check(usable_asr_token(L"synthetic-key") && !usable_asr_token(L"") &&
+            !usable_asr_token(L"<YOUR_ASR_TOKEN_TENCENT>") &&
+            !usable_asr_token(L"FAKESECRET_synthetic"),
+        "only real tokens count");
+  // 大小写别名按 Server 的原始 ASCII 键排序：TENCENT 是非字符串时跳过，随后 Tencent 的字符串生效；openai 槽不参与。
+  const std::vector<AsrTokenSlotEntry> aliases{
+      {L"tencent", L"synthetic-lower", true},
+      {L"Tencent", L"synthetic-capital", true},
+      {L"TENCENT", L"", false},
+      {L"openai", L"synthetic-openai-slot", true},
+  };
+  // 服务 id 和 Server 一样按大小写不敏感比较：存成 Tencent 也走腾讯分支。
+  check(is_tencent_asr(L"tencent") && is_tencent_asr(L"Tencent") && !is_tencent_asr(L"openai"),
+        "provider ids compare case-insensitively");
+  const auto ordered = ordered_provider_slots(L"tencent", aliases);
+  check(ordered.size() == 3 && ordered[0].key == L"TENCENT" &&
+            ordered[1].key == L"Tencent" && ordered[2].key == L"tencent",
+        "Tencent aliases follow Server's raw key order");
+  check(effective_asr_token(L"tencent", L"synthetic-flat", aliases) == L"synthetic-capital",
+        "a non-string alias is skipped and the next string alias wins");
+  const std::vector<AsrTokenSlotEntry> non_string_alias{{L"TENCENT", L"", false}};
+  check(effective_asr_token(L"tencent", L"synthetic-flat", non_string_alias) ==
+            L"synthetic-flat",
+        "all non-string aliases fall back to the flat token");
+  const std::vector<AsrTokenSlotEntry> empty_alias{
+      {L"Tencent", L"", true}, {L"tencent", L"synthetic-lower", true}};
+  check(effective_asr_token(L"tencent", L"synthetic-flat", empty_alias).empty() &&
+            effective_asr_token(L"tencent", L"synthetic-flat",
+                                {{L"tencent", L"<placeholder>", true}}).empty() &&
+            !effective_asr_token(L"tencent", L"synthetic-flat", {}).empty(),
+        "the first string alias decides, even when empty or a placeholder");
+  // 每个服务都只读自己的分槽，不看腾讯的。
+  check(effective_asr_token(L"openai", L"synthetic-flat", aliases) ==
+            L"synthetic-openai-slot",
+        "a service reads its own slot before the flat token");
+  // 编辑时写平坦值和该服务的规范分槽、清掉全部大小写别名；清空则删掉全部别名。
+  const auto existing = asr_token_edit(L"tencent", L"synthetic-existing");
+  check(existing.flat == L"synthetic-existing" && existing.write_slot &&
+            existing.remove_slots.empty(),
+        "editing Tencent writes the flat token and the canonical slot");
+  const auto same_canonical = asr_token_edit(L"tencent", L"synthetic-lower", aliases);
+  check(same_canonical.flat == L"synthetic-lower" && !same_canonical.write_slot &&
+            same_canonical.remove_slots ==
+                std::vector<std::wstring>{L"TENCENT", L"Tencent"},
+        "an unchanged canonical slot only clears the case aliases");
+  const auto replaced = asr_token_edit(L"tencent", L"synthetic-replaced", aliases);
+  check(replaced.flat == L"synthetic-replaced" && replaced.write_slot &&
+            replaced.remove_slots == std::vector<std::wstring>{L"TENCENT", L"Tencent"},
+        "replacing Tencent writes the canonical slot and clears every alias");
+  const auto cleared = asr_token_edit(L"tencent", L"", aliases);
+  check(cleared.flat.empty() && !cleared.write_slot &&
+            cleared.remove_slots ==
+                std::vector<std::wstring>{L"TENCENT", L"Tencent", L"tencent"},
+        "clearing Tencent empties the flat token and removes every alias");
+  const auto other = asr_token_edit(L"openai", L"synthetic-openai", aliases);
+  check(other.flat == L"synthetic-openai" && other.write_slot &&
+            other.remove_slots.empty(),
+        "editing any service updates its own canonical slot");
+  // 切走时按当前服务自己的槽位取值；切回时回填平坦值，两个服务各自的令牌不串。
+  check(effective_asr_token(L"openai", L"synthetic-openai", aliases) ==
+            L"synthetic-openai-slot" &&
+            effective_asr_token(L"tencent", L"synthetic-openai", aliases) ==
+                L"synthetic-capital",
+        "switching away and back keeps each service's own token");
+  // 回归：换一次服务会在 asr_tokens 里留下当前服务的旧令牌；编辑令牌只写平坦值时，
+  // 设置页显示、状态和「测试」看新值，Server 仍读槽位里的旧值——测试通过而录音鉴权失败。
+  // 这里跑真实的「切走 → 切回 → 编辑」三步，断言平坦值和该服务的槽位一起换成新令牌。
+  {
+    std::wstring flat = L"synthetic-old";
+    std::vector<AsrTokenSlotEntry> slots;
+    // 切到别的服务：共享层 provider_update 把当前服务的令牌写进分槽。
+    slots.push_back({L"openai", flat, true});
+    flat.clear();
+    // 切回：分槽回填平坦值，此时两处相等，看不出问题。
+    flat = effective_asr_token(L"openai", flat, slots);
+    check(flat == L"synthetic-old", "switching back restores the slot into the flat token");
+    const auto edit = asr_token_edit(L"openai", L"synthetic-new", slots);
+    check(edit.write_slot && edit.remove_slots.empty(),
+          "editing after a switch rewrites the service's own slot");
+    flat = edit.flat;
+    if (edit.write_slot) {
+      bool replaced = false;
+      for (auto &slot : slots)
+        if (slot.key == L"openai") {
+          slot.value = edit.flat;
+          slot.string_value = true;
+          replaced = true;
+        }
+      if (!replaced)
+        slots.push_back({L"openai", edit.flat, true});
+    }
+    std::size_t openai_slots = 0;
+    bool slot_has_new = false;
+    for (auto const &slot : slots)
+      if (slot.key == L"openai") {
+        ++openai_slots;
+        slot_has_new = slot.string_value && slot.value == L"synthetic-new";
+      }
+    check(flat == L"synthetic-new" && openai_slots == 1 && slot_has_new &&
+              effective_asr_token(L"openai", flat, slots) == L"synthetic-new",
+          "the flat token and the slot the server reads both take the new value");
+  }
   check(asr_test_disabled(L"openai", L"api_key", L"  ", L""), "no token, no test");
   check(!asr_test_disabled(L"openai", L"api_key", L"t", L""), "a token is enough");
   check(asr_test_disabled(L"doubao", L"legacy", L"t", L" "), "legacy Doubao needs an App Key");
   check(!asr_test_disabled(L"doubao", L"api_key", L"t", L""), "the new Doubao key is enough");
+  // 腾讯云必须同时有 SecretKey、AppID 和 SecretID；豆包的凭据不算腾讯的。
+  check(asr_test_disabled(L"tencent", L"api_key", L"", L"", L"1259220000", L"AKID") &&
+            asr_test_disabled(L"tencent", L"api_key", L"key", L"", L"", L"AKID") &&
+            asr_test_disabled(L"tencent", L"api_key", L"key", L"", L"1259220000", L"") &&
+            !asr_test_disabled(L"tencent", L"api_key", L"key", L"", L"1259220000", L"AKID"),
+        "Tencent needs its own AppID, SecretID and SecretKey");
+  check(asr_test_disabled(L"tencent", L"api_key", L"doubao-key", L"doubao-app-key"),
+        "a Doubao key does not stand in for Tencent credentials");
   check(polish_test_disabled(L"\u3000") && !polish_test_disabled(L"t"), "polish token");
 
   // 识别语言建议与润色方案。
@@ -262,6 +386,12 @@ int main() {
             service_status(L"doubao", true, false, L"", L"", L"", L"key", L"api_key") == L"未填写" &&
             service_status(L"doubao", true, false, L"", L"t", L"", L"", L"api_key") == L"已填写",
         "doubao with an API key");
+  check(service_status(L"tencent", true, false, L"", L"", L"", L"", L"api_key", L"", L"") == L"未填写" &&
+            service_status(L"tencent", true, false, L"", L"k", L"", L"", L"api_key", L"1259220000", L"AKID") ==
+                L"已填写" &&
+            service_status(L"tencent", true, false, L"", L"", L"k", L"", L"api_key", L"1259220000", L"") ==
+                L"未填写",
+        "Tencent status needs all three credentials");
   check(service_status(L"doubao", true, false, L"", L"", L"", L"", L"legacy") == L"未填写" &&
             service_status(L"doubao", true, false, L"", L"t", L"", L"", L"legacy") == L"未填写完整" &&
             service_status(L"doubao", true, false, L"", L"", L"", L"key", L"legacy") ==

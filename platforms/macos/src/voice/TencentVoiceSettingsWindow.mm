@@ -1,0 +1,465 @@
+#import "TencentVoiceSettingsWindow.h"
+#import "TencentVoiceProtocol.h"
+#import "VoiceProviderSettings.h"
+#import "../core/PreferenceEditsSave.h"
+#import "../core/SharedVoicePreferences.h"
+#import "../core/WindowPresentation.h"
+#include "msime_client.h"
+#include "../../../common/HostApiString.h"
+#include <cstring>
+
+namespace {
+NSString *VoiceText(id value) {
+    return [value isKindOfClass:NSString.class] ? value : @"";
+}
+
+NSString *TrimmedVoiceText(id value) {
+    return [VoiceText(value) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+}
+
+BOOL AllAsterisks(NSString *value) {
+    if (!value.length) return NO;
+    return [value stringByTrimmingCharactersInSet:
+        [NSCharacterSet characterSetWithCharactersInString:@"*"]].length == 0;
+}
+
+BOOL SecretKeyLooksUsable(NSString *value) {
+    if (!value.length) return YES; // 留空表示删除，由保存流程明确处理。
+    return value.length <= 8192 && [value canBeConvertedToEncoding:NSASCIIStringEncoding] &&
+        [value rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound &&
+        ![value hasPrefix:@"<"] && !AllAsterisks(value);
+}
+
+BOOL AppIDLooksUsable(NSString *value) {
+    NSCharacterSet *asciiDigits =
+        [NSCharacterSet characterSetWithCharactersInString:@"0123456789"];
+    return !value.length || (value.length <= 64 &&
+        [value rangeOfCharacterFromSet:asciiDigits.invertedSet].location == NSNotFound);
+}
+
+BOOL SecretIDLooksUsable(NSString *value) {
+    if (!value.length) return YES;
+    NSCharacterSet *allowed =
+        [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"];
+    return value.length <= 256 &&
+        [value rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+}
+
+BOOL ModelLooksUsable(NSString *value) {
+    return value.length <= 256 &&
+        [value rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound;
+}
+
+// 通过共享的换服务补丁得到腾讯槽位。当前服务的 token 原样保留在分槽里，新的 SecretKey
+// 只是覆盖 `tokens["tencent"]`；补丁返回的 tokens 再整体写回，其他服务的槽位不受影响。
+NSDictionary *TencentProviderPatch(NSDictionary *voice, NSString *secretKey) {
+    NSString *currentProvider = VoiceText(voice[@"asr_provider"]);
+    NSDictionary *validSlots = MSIMEValidVoiceTokenSlots(voice[@"asr_tokens"]) ?: @{};
+    NSMutableDictionary *tokens = [validSlots mutableCopy];
+    NSString *currentToken = @"";
+    if ([currentProvider isEqual:@"tencent"]) {
+        currentToken = secretKey;
+    } else if ([tokens[currentProvider] isKindOfClass:NSString.class]) {
+        currentToken = tokens[currentProvider];
+    } else {
+        currentToken = VoiceText(voice[@"asr_token"]);
+    }
+    if (secretKey.length) tokens[@"tencent"] = secretKey;
+    else [tokens removeObjectForKey:@"tencent"];
+    NSDictionary *request = @{@"service" : @"voice.asr", @"provider" : @"tencent", @"current" : @{
+        @"provider" : currentProvider,
+        @"endpoint" : VoiceText(voice[@"asr_endpoint"]),
+        @"model" : VoiceText(voice[@"asr_model"]),
+        @"token" : currentToken,
+        @"tokens" : tokens,
+    }};
+    NSData *body = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
+    if (!body) return nil;
+    auto raw = msime::host_api::own_string(msime_client_voice_provider_update(
+        static_cast<const uint8_t *>(body.bytes), body.length));
+    id envelope = raw ? [NSJSONSerialization JSONObjectWithData:
+        [NSData dataWithBytes:raw.get() length:std::strlen(raw.get())] options:0 error:nil] : nil;
+    NSDictionary *value = msime::voice::MSIMETencentEnvelopeValue(envelope);
+    id provider = value[@"provider"];
+    id token = value[@"token"];
+    id returnedTokens = value[@"tokens"];
+    id endpoint = value[@"endpoint"];
+    id model = value[@"model"];
+    if (![provider isEqual:@"tencent"] || ![token isKindOfClass:NSString.class] ||
+        ![returnedTokens isKindOfClass:NSDictionary.class] ||
+        (endpoint && ![endpoint isKindOfClass:NSString.class]) ||
+        (model && ![model isKindOfClass:NSString.class]))
+        return nil;
+    NSDictionary *slots = MSIMEValidVoiceTokenSlots(returnedTokens);
+    if (!slots || slots.count != ((NSDictionary *)returnedTokens).count) return nil;
+    NSMutableDictionary *patch = [@{@"provider" : provider, @"token" : token, @"tokens" : slots} mutableCopy];
+    if (endpoint) patch[@"endpoint"] = endpoint;
+    if (model) patch[@"model"] = model;
+    return [patch copy];
+}
+
+// CAS 重试时在最新偏好上重算补丁。edits 是 AppID、SecretID、SecretKey 和模型；空串表示删除
+// 腾讯自己的字段。模型由下拉框选择，和其他字段一起在最新快照上写回。
+NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary *edits) {
+    NSString *appID = TrimmedVoiceText(edits[@"app_id"]);
+    NSString *secretID = TrimmedVoiceText(edits[@"secret_id"]);
+    NSString *secretKey = TrimmedVoiceText(edits[@"token"]);
+    NSString *model = TrimmedVoiceText(edits[@"model"]);
+    if (!AppIDLooksUsable(appID) || !SecretIDLooksUsable(secretID) ||
+        !SecretKeyLooksUsable(secretKey) || !ModelLooksUsable(model)) return nil;
+    NSDictionary *voice = [preferences[@"voice_input"] isKindOfClass:NSDictionary.class]
+        ? preferences[@"voice_input"] : @{};
+    NSDictionary *patch = TencentProviderPatch(voice, secretKey);
+    if (!patch) return nil;
+    NSMutableDictionary *next = [preferences mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableDictionary *voiceNext = [voice mutableCopy] ?: [NSMutableDictionary dictionary];
+    voiceNext[@"asr_provider"] = @"tencent";
+    voiceNext[@"asr_token"] = patch[@"token"] ?: @"";
+    voiceNext[@"asr_tokens"] = patch[@"tokens"] ?: @{};
+    if ([patch[@"endpoint"] isKindOfClass:NSString.class]) voiceNext[@"asr_endpoint"] = patch[@"endpoint"];
+    // 测试连接和保存使用下拉框里同一个模型。共享补丁省略模型时表示保留原值；用户有自定义
+    // 模型时这里显式写回选中的那一项，不会被目录默认值悄悄替换。
+    if (model.length) voiceNext[@"asr_model"] = model;
+    else if ([patch[@"model"] isKindOfClass:NSString.class]) voiceNext[@"asr_model"] = patch[@"model"];
+    if (appID.length) voiceNext[@"tencent_app_id"] = appID;
+    else [voiceNext removeObjectForKey:@"tencent_app_id"];
+    if (secretID.length) voiceNext[@"tencent_secret_id"] = secretID;
+    else [voiceNext removeObjectForKey:@"tencent_secret_id"];
+    next[@"voice_input"] = voiceNext;
+    return next;
+}
+}
+
+@interface MSIMETencentVoiceSettingsWindow () <NSWindowDelegate>
+@end
+
+@implementation MSIMETencentVoiceSettingsWindow {
+    NSString *_directory;
+    NSDictionary *_snapshot;
+    NSTextField *_appID, *_secretID;
+    NSPopUpButton *_model;
+    NSSecureTextField *_secretKey;
+    NSButton *_test, *_save, *_other;
+    NSTextField *_status;
+    BOOL _busy;
+    NSUInteger _generation;
+}
+
++ (void)showForDirectory:(NSString *)directory {
+    if (![directory isKindOfClass:NSString.class] || !directory.isAbsolutePath) return;
+    static MSIMETencentVoiceSettingsWindow *controller;
+    if (!controller) controller = [[self alloc] initWithWindow:nil];
+    if (controller->_busy && ![controller->_directory isEqual:directory]) return;
+    controller->_directory = [directory copy];
+    if (!controller.window) [controller loadWindow];
+    [controller showWindow:nil];
+    MSIMEPresentWindow(controller.window);
+    if (!controller->_busy) [controller reload];
+}
+
+- (void)loadWindow {
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 275)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+          backing:NSBackingStoreBuffered defer:NO];
+    window.title = @"腾讯云语音识别";
+    window.releasedWhenClosed = NO;
+    window.delegate = self;
+    self.window = window;
+
+    _appID = [NSTextField textFieldWithString:@""];
+    _appID.placeholderString = @"账号中心 AppID";
+    _secretID = [NSTextField textFieldWithString:@""];
+    _secretID.placeholderString = @"API 密钥 SecretId";
+    _secretKey = [[NSSecureTextField alloc] initWithFrame:NSZeroRect];
+    _secretKey.placeholderString = @"API 密钥 SecretKey";
+    _model = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    _model.accessibilityLabel = @"识别模型";
+    for (NSTextField *field in @[_appID, _secretID, _secretKey]) {
+        field.translatesAutoresizingMaskIntoConstraints = NO;
+        [field.widthAnchor constraintEqualToConstant:300].active = YES;
+    }
+    _model.translatesAutoresizingMaskIntoConstraints = NO;
+    [_model.widthAnchor constraintEqualToConstant:300].active = YES;
+
+    NSButton *help = [NSButton buttonWithTitle:@"?" target:self action:@selector(showHelp:)];
+    help.bezelStyle = NSBezelStyleCircular;
+    help.controlSize = NSControlSizeSmall;
+    help.toolTip = @"腾讯云凭据与本机存储说明";
+    NSTextField *title = [NSTextField labelWithString:@"腾讯云 · 混元"];
+    title.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
+    NSStackView *header = [NSStackView stackViewWithViews:@[title, help]];
+    header.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    header.alignment = NSLayoutAttributeCenterY;
+    header.spacing = 6;
+
+    NSGridView *grid = [NSGridView gridViewWithViews:@[
+        @[[NSTextField labelWithString:@"AppID"], _appID],
+        @[[NSTextField labelWithString:@"SecretID"], _secretID],
+        @[[NSTextField labelWithString:@"SecretKey"], _secretKey],
+        @[[NSTextField labelWithString:@"模型"], _model],
+    ]];
+    grid.rowSpacing = 12;
+
+    _test = [NSButton buttonWithTitle:@"测试连接" target:self action:@selector(testConnection:)];
+    _save = [NSButton buttonWithTitle:@"保存并使用" target:self action:@selector(save:)];
+    _save.keyEquivalent = @"\r";
+    _other = [NSButton buttonWithTitle:@"其他语音设置…" target:self action:@selector(showOtherSettings:)];
+    NSStackView *actions = [NSStackView stackViewWithViews:@[_test, _save, _other]];
+    actions.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    actions.spacing = 8;
+    _status = [NSTextField wrappingLabelWithString:@""];
+    _status.textColor = NSColor.secondaryLabelColor;
+
+    NSStackView *stack = [NSStackView stackViewWithViews:@[header, grid, actions, _status]];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 18;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [window.contentView addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:window.contentView.leadingAnchor constant:24],
+        [stack.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor constant:-24],
+        [stack.topAnchor constraintEqualToAnchor:window.contentView.topAnchor constant:22],
+        [_status.widthAnchor constraintEqualToAnchor:stack.widthAnchor],
+    ]];
+    [window center];
+    [self updateControls];
+}
+
+- (void)updateControls {
+    BOOL ready = _snapshot != nil && !_busy;
+    _appID.enabled = ready;
+    _secretID.enabled = ready;
+    _secretKey.enabled = ready;
+    _model.enabled = ready;
+    _test.enabled = ready;
+    _save.enabled = ready;
+    _other.enabled = !_busy;
+}
+
+// 下拉框只列共享目录给腾讯的模型，并把已有自定义模型追加进去；已有选择保持选中，不因目录
+// 默认值不同而改写。目录不可用时仍显示当前值和静态默认模型。
+- (void)setModelChoices:(NSString *)model {
+    NSDictionary *preset = msime::voice::MSIMETencentCatalogPreset();
+    NSString *catalogDefault = [preset[@"model"] isKindOfClass:NSString.class]
+        ? preset[@"model"] : msime::voice::MSIMETencentDefaultModel();
+    NSMutableArray<NSString *> *models = [NSMutableArray array];
+    id catalogModels = preset[@"models"];
+    if ([catalogModels isKindOfClass:NSArray.class]) {
+        for (id candidate in (NSArray *)catalogModels) {
+            if ([candidate isKindOfClass:NSString.class] && [(NSString *)candidate length] &&
+                ![models containsObject:candidate])
+                [models addObject:candidate];
+        }
+    }
+    if (catalogDefault.length && ![models containsObject:catalogDefault])
+        [models insertObject:catalogDefault atIndex:0];
+    NSString *current = model.length ? model : catalogDefault;
+    if (!current.length) current = msime::voice::MSIMETencentDefaultModel();
+    if (current.length && ![models containsObject:current]) [models addObject:current];
+    [_model removeAllItems];
+    [_model addItemsWithTitles:models];
+    if (current.length) [_model selectItemWithTitle:current];
+}
+
+- (void)reload {
+    if (_busy) return;
+    if (!_directory.isAbsolutePath) {
+        _status.stringValue = @"请先激活输入法。";
+        _status.textColor = NSColor.systemRedColor;
+        [self updateControls];
+        return;
+    }
+    _busy = YES;
+    _status.stringValue = @"正在读取…";
+    _status.textColor = NSColor.secondaryLabelColor;
+    [self updateControls];
+    NSString *directory = _directory;
+    NSUInteger generation = ++_generation;
+    __weak MSIMETencentVoiceSettingsWindow *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            NSDictionary *snapshot = [MSIMEClientSession loadPreferencesInDirectory:directory error:nil];
+            NSDictionary *voice = [snapshot[@"preferences"][@"voice_input"] isKindOfClass:NSDictionary.class]
+                ? snapshot[@"preferences"][@"voice_input"] : @{};
+            NSString *provider = VoiceText(voice[@"asr_provider"]);
+            NSString *appID = VoiceText(voice[@"tencent_app_id"]);
+            NSString *secretID = VoiceText(voice[@"tencent_secret_id"]);
+            NSDictionary *slots = MSIMEValidVoiceTokenSlots(voice[@"asr_tokens"]) ?: @{};
+            NSString *secretKey = [slots[@"tencent"] isKindOfClass:NSString.class] ? slots[@"tencent"] : @"";
+            if ([provider isEqual:@"tencent"] && !secretKey.length) secretKey = VoiceText(voice[@"asr_token"]);
+            // 空模型交给 setModelChoices: 用共享目录的默认值；已有自定义模型原样传入并保留选中。
+            NSString *model = [provider isEqual:@"tencent"] ? VoiceText(voice[@"asr_model"]) : @"";
+            dispatch_async(dispatch_get_main_queue(), ^{
+                MSIMETencentVoiceSettingsWindow *owner = weakSelf;
+                if (!owner) return;
+                owner->_busy = NO;
+                if (owner->_generation != generation) {
+                    if (owner.window.isVisible) [owner reload];
+                    return;
+                }
+                owner->_snapshot = snapshot;
+                owner->_appID.stringValue = appID;
+                owner->_secretID.stringValue = secretID;
+                owner->_secretKey.stringValue = secretKey;
+                [owner setModelChoices:model];
+                owner->_status.stringValue = snapshot ? @"" : @"读取设置失败。";
+                owner->_status.textColor = snapshot ? NSColor.secondaryLabelColor : NSColor.systemRedColor;
+                [owner updateControls];
+            });
+        }
+    });
+}
+
+- (void)showHelp:(id)sender {
+    (void)sender;
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"腾讯云语音识别";
+    alert.informativeText = @"AppID、SecretID 与 SecretKey 在腾讯云控制台获取。模型可从共享预设中选择；已有的自定义模型会保留。保存后录音会直接发送到腾讯云的流式识别服务，不录音时不会联网；凭据只保存在本机配置，不参与云端同步。一次录音最多 300 秒，麦克风权限由现有语音流程在开始录音时请求。";
+    [alert beginSheetModalForWindow:self.window completionHandler:nil];
+}
+
+- (void)testConnection:(id)sender {
+    (void)sender;
+    if (_busy || !_snapshot) return;
+    [self.window makeFirstResponder:nil];
+    _busy = YES;
+    _status.stringValue = @"正在测试…";
+    _status.textColor = NSColor.secondaryLabelColor;
+    [self updateControls];
+    NSString *appID = TrimmedVoiceText(_appID.stringValue);
+    NSString *secretID = TrimmedVoiceText(_secretID.stringValue);
+    NSString *secretKey = TrimmedVoiceText(_secretKey.stringValue);
+    NSString *model = TrimmedVoiceText(_model.titleOfSelectedItem);
+    if (!model.length) model = msime::voice::MSIMETencentDefaultModel();
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    BOOL itn = [defaults objectForKey:@"MSIMEClientVoiceDoubaoEnableITN"] == nil ||
+        [defaults boolForKey:@"MSIMEClientVoiceDoubaoEnableITN"];
+    BOOL punc = [defaults objectForKey:@"MSIMEClientVoiceDoubaoEnablePunctuation"] == nil ||
+        [defaults boolForKey:@"MSIMEClientVoiceDoubaoEnablePunctuation"];
+    NSUInteger generation = _generation;
+    __weak MSIMETencentVoiceSettingsWindow *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSDictionary *result = msime::voice::MSIMETencentCredentialProbe(
+            appID, secretID, secretKey, model, itn, punc);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MSIMETencentVoiceSettingsWindow *owner = weakSelf;
+            if (!owner) return;
+            owner->_busy = NO;
+            if (owner->_generation != generation) {
+                if (owner.window.isVisible) [owner reload];
+                return;
+            }
+            BOOL ok = [result[@"ok"] boolValue];
+            NSString *message = VoiceText(result[@"message"]);
+            owner->_status.stringValue = message.length ? message : (ok ? @"连接成功。" : @"测试失败，请重试。");
+            owner->_status.textColor = ok ? NSColor.secondaryLabelColor : NSColor.systemRedColor;
+            [owner updateControls];
+        });
+    });
+}
+
+- (void)save:(id)sender {
+    (void)sender;
+    if (_busy || !_snapshot) return;
+    [self.window makeFirstResponder:nil];
+    NSString *appID = TrimmedVoiceText(_appID.stringValue);
+    NSString *secretID = TrimmedVoiceText(_secretID.stringValue);
+    NSString *secretKey = TrimmedVoiceText(_secretKey.stringValue);
+    NSString *model = TrimmedVoiceText(_model.titleOfSelectedItem);
+    if (!model.length) model = msime::voice::MSIMETencentDefaultModel();
+    if (!AppIDLooksUsable(appID)) {
+        _status.stringValue = @"AppID 只能填写数字。";
+        _status.textColor = NSColor.systemRedColor;
+        return;
+    }
+    if (!SecretIDLooksUsable(secretID)) {
+        _status.stringValue = @"SecretID 只能包含字母、数字、下划线和短横线。";
+        _status.textColor = NSColor.systemRedColor;
+        return;
+    }
+    if (!SecretKeyLooksUsable(secretKey)) {
+        _status.stringValue = @"SecretKey 必须是单行 ASCII 文本。";
+        _status.textColor = NSColor.systemRedColor;
+        return;
+    }
+    if (!ModelLooksUsable(model)) {
+        _status.stringValue = @"模型名称不能包含控制字符，且最多 256 个字符。";
+        _status.textColor = NSColor.systemRedColor;
+        return;
+    }
+    NSDictionary *edits = @{@"app_id" : appID, @"secret_id" : secretID, @"token" : secretKey,
+                            @"model" : model};
+    NSString *directory = _directory;
+    NSDictionary *snapshot = _snapshot;
+    NSUInteger generation = _generation;
+    _busy = YES;
+    _status.stringValue = @"正在保存…";
+    _status.textColor = NSColor.secondaryLabelColor;
+    [self updateControls];
+    __weak MSIMETencentVoiceSettingsWindow *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            NSDictionary *saved = MSIMESavePreferenceEdits(directory, snapshot, edits, TencentPreferencesApplying);
+            NSDictionary *voice = [saved[@"preferences"][@"voice_input"] isKindOfClass:NSDictionary.class]
+                ? saved[@"preferences"][@"voice_input"] : nil;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                MSIMETencentVoiceSettingsWindow *owner = weakSelf;
+                BOOL current = owner && owner->_generation == generation;
+                if (saved && voice) {
+                    // 即使窗口在保存途中关闭，本机默认值和重载通知也要落地；否则共享文档
+                    // 与本机设置会各留一份不同的腾讯配置。
+                    NSDictionary *tokens = MSIMEValidVoiceTokenSlots(voice[@"asr_tokens"]) ?: @{};
+                    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+                    MSIMEApplySharedVoicePreferences(voice, defaults);
+                    // 共享快照可能省略空的腾讯字段；本机设置显式写入同一组值，清空编辑才能真的
+                    // 删掉旧凭据，也不会留下另一个 provider 的 token。
+                    [defaults setObject:appID forKey:@"MSIMEClientVoiceTencentAppID"];
+                    [defaults setObject:secretID forKey:@"MSIMEClientVoiceTencentSecretID"];
+                    [defaults setObject:VoiceText(voice[@"asr_token"]) forKey:@"MSIMEClientVoiceASRToken"];
+                    [defaults setObject:tokens forKey:@"MSIMEClientVoiceASRTokens"];
+                    [[NSNotificationCenter defaultCenter] postNotificationName:
+                        MSIMEVoiceProviderSettingsDidChangeNotification object:owner];
+                }
+                if (!owner) return;
+                owner->_busy = NO;
+                if (!current) {
+                    if (owner.window.isVisible) [owner reload];
+                    return;
+                }
+                if (!saved || !voice) {
+                    owner->_status.stringValue = @"保存失败，修改尚未写入。";
+                    owner->_status.textColor = NSColor.systemRedColor;
+                    [owner updateControls];
+                    return;
+                }
+                owner->_snapshot = saved;
+                NSString *savedModel = VoiceText(voice[@"asr_model"]);
+                owner->_appID.stringValue = appID;
+                owner->_secretID.stringValue = secretID;
+                owner->_secretKey.stringValue = secretKey;
+                [owner setModelChoices:savedModel.length ? savedModel : model];
+                BOOL complete = appID.length && secretID.length && secretKey.length;
+                owner->_status.stringValue = complete
+                    ? @"已保存并使用腾讯云语音识别。"
+                    : @"已保存；还缺 AppID、SecretID 或 SecretKey，录音前请补齐。";
+                owner->_status.textColor = complete ? NSColor.secondaryLabelColor : NSColor.systemRedColor;
+                [owner updateControls];
+            });
+        }
+    });
+}
+
+- (void)showOtherSettings:(id)sender {
+    (void)sender;
+    [[MetasequoiaVoiceProviderSettingsWindow sharedController] showAndActivate];
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    (void)notification;
+    // 只让迟到的界面更新失效；在途的保存仍要完成并同步本机默认值，所以 busy 不在
+    // 关闭时清掉，回调结束后再放开下一次读取。
+    ++_generation;
+    _secretKey.stringValue = @"";
+}
+@end

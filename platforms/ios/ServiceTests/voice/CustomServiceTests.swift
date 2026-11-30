@@ -606,6 +606,383 @@ final class CustomServiceTests: XCTestCase {
     XCTAssertEqual(WAVPCMExtractor.extract(from: wav), pcm)
   }
 
+  // MARK: - 腾讯云混元流式
+
+  private func tencentConfiguration() -> CustomServiceConfiguration {
+    var configuration = CustomServiceConfiguration()
+    configuration.voiceProvider = .tencent
+    configuration.endpoint = VoiceProviderPreset.tencentEndpoint
+    configuration.model = "Hy-ASR-3.0-preview"
+    configuration.tencentAppID = "1259220000"
+    configuration.tencentSecretID = "AKIDsyntheticSecretId"
+    return configuration
+  }
+
+  private func waitUntil(timeout: TimeInterval = 3, _ condition: @escaping () -> Bool) async throws {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition() {
+      guard Date() < deadline else { throw ServiceFailure(message: "fixture timed out") }
+      try await Task.sleep(nanoseconds: 1_000_000)
+    }
+  }
+
+  // 签名地址来自共享层，但宿主在发音频前仍只接受官方 wss 主机、`/asr/v2/` 路径和默认端口。
+  func testTencentSignedURLAcceptsOnlyTheOfficialEndpoint() {
+    for raw in ["", "ws://asr.cloud.tencent.com/asr/v2/1259220000",
+                "wss://evil.example/asr/v2/1259220000",
+                "wss://asr.cloud.tencent.com.evil.example/asr/v2/1259220000",
+                "wss://asr.cloud.tencent.com/asr/v1/1259220000",
+                "wss://asr.cloud.tencent.com/other/1259220000",
+                "wss://user:pass@asr.cloud.tencent.com/asr/v2/1259220000",
+                "wss://asr.cloud.tencent.com:8443/asr/v2/1259220000",
+                "wss://asr.cloud.tencent.com/asr/v2/1259220000#fragment"] {
+      XCTAssertThrowsError(try TencentHostCodec.validatedWebSocketURL(raw), raw)
+    }
+    XCTAssertNoThrow(try TencentHostCodec.validatedWebSocketURL(
+      "wss://asr.cloud.tencent.com/asr/v2/1259220000?signature=synthetic&nonce=1"))
+  }
+
+  func testTencentStreamsOnlyAfterHandshakeAndSendsEndLast() async throws {
+    let transport = TencentFixtureTransport()
+    transport.responses = ["segment0", "segment1", "final"]
+    let codec = TencentFixtureCodec()
+    let (pcm, continuation) = AsyncStream<Data>.makeStream()
+    var partials: [String] = []
+    let task = Task {
+      try await TencentVoiceClient(transport: transport, codec: codec)
+        .transcribeLive(configuration: tencentConfiguration(), secretKey: "fixture-key", pcm: pcm) { partials.append($0) }
+    }
+    continuation.yield(Data(repeating: 0x2A, count: 6_400))
+    continuation.yield(Data(repeating: 0x2A, count: 2))
+    continuation.finish()
+    let result = try await task.value
+    XCTAssertEqual(result, "你好世界。")
+    XCTAssertFalse(transport.binaryBeforeHandshake, "握手确认前不能发送 PCM")
+    XCTAssertEqual(transport.sentFrameSizes, [6_400, 2])
+    XCTAssertEqual(transport.sentTexts, [TencentVoiceClient.endFrame])
+    XCTAssertEqual(transport.finishCount, 1)
+    XCTAssertEqual(partials, ["你好", "你好世界", "你好世界。"])
+  }
+
+  func testTencentServiceErrorIsNotCancellation() async throws {
+    let transport = TencentFixtureTransport()
+    transport.responses = ["error"]
+    let codec = TencentFixtureCodec()
+    let (pcm, continuation) = AsyncStream<Data>.makeStream()
+    continuation.yield(Data(repeating: 0x2A, count: 6_400))
+    continuation.finish()
+    do {
+      _ = try await TencentVoiceClient(transport: transport, codec: codec)
+        .transcribeLive(configuration: tencentConfiguration(), secretKey: "fixture-key", pcm: pcm) { _ in
+          XCTFail("错误帧不能回调 partial")
+        }
+      XCTFail("错误帧被当成成功")
+    } catch is CancellationError {
+      XCTFail("服务错误被吞成了取消")
+    } catch let error as TencentVoiceError {
+      XCTAssertEqual(error, .service(code: 4002))
+    } catch {
+      XCTFail("错误类型不对：\(error)")
+    }
+  }
+
+  func testTencentPrematureFinalIsRejectedBeforePartial() async throws {
+    let transport = TencentFixtureTransport()
+    transport.responses = ["prematureFinal"]
+    let codec = TencentFixtureCodec()
+    let (pcm, continuation) = AsyncStream<Data>.makeStream()
+    defer { continuation.finish() }
+    do {
+      _ = try await TencentVoiceClient(transport: transport, codec: codec)
+        .transcribeLive(configuration: tencentConfiguration(), secretKey: "fixture-key", pcm: pcm) { _ in
+          XCTFail("提前 final 之前不能回调 partial")
+        }
+      XCTFail("提前 final 被接受")
+    } catch let error as TencentVoiceError {
+      XCTAssertEqual(error, .prematureFinal)
+    } catch {
+      XCTFail("错误类型不对：\(error)")
+    }
+  }
+
+  func testTencentEmptyFinalDoesNotReuseTheLatestPartial() async throws {
+    let transport = TencentFixtureTransport()
+    transport.responses = ["segment0", "finalEmpty"]
+    let codec = TencentFixtureCodec()
+    let (pcm, continuation) = AsyncStream<Data>.makeStream()
+    continuation.yield(Data(repeating: 0x2A, count: 6_400))
+    continuation.finish()
+    var partials: [String] = []
+    let result = try await TencentVoiceClient(transport: transport, codec: codec)
+      .transcribeLive(configuration: tencentConfiguration(), secretKey: "fixture-key", pcm: pcm) { partials.append($0) }
+    XCTAssertEqual(result, "")
+    XCTAssertEqual(partials, ["你好"])
+  }
+
+  func testTencentCloseIsNotFinal() async throws {
+    let transport = TencentFixtureTransport()
+    transport.closeAfterHandshake = true
+    let codec = TencentFixtureCodec()
+    let (pcm, continuation) = AsyncStream<Data>.makeStream()
+    defer { continuation.finish() }
+    do {
+      _ = try await TencentVoiceClient(transport: transport, codec: codec)
+        .transcribeLive(configuration: tencentConfiguration(), secretKey: "fixture-key", pcm: pcm) { _ in }
+      XCTFail("关闭被当成最终结果")
+    } catch let error as TencentVoiceError {
+      XCTAssertEqual(error, .connection)
+    } catch {
+      XCTFail("错误类型不对：\(error)")
+    }
+  }
+
+  func testTencentCancelCancelsTransportImmediately() async throws {
+    let transport = TencentFixtureTransport()
+    transport.neverResponds = true
+    let codec = TencentFixtureCodec()
+    let (pcm, continuation) = AsyncStream<Data>.makeStream()
+    defer { continuation.finish() }
+    let task = Task {
+      try await TencentVoiceClient(transport: transport, codec: codec)
+        .transcribeLive(configuration: tencentConfiguration(), secretKey: "fixture-key", pcm: pcm) { _ in }
+    }
+    try await waitUntil { transport.handshakeDelivered }
+    task.cancel()
+    do {
+      _ = try await task.value
+      XCTFail("取消被当成成功")
+    } catch is CancellationError {
+    } catch {
+      XCTFail("错误类型不对：\(error)")
+    }
+    XCTAssertGreaterThan(transport.cancelCount, 0)
+  }
+
+  func testTencentHandshakeTimeoutFailsWithoutSendingPCM() async throws {
+    let transport = TencentFixtureTransport()
+    transport.stallHandshake = true
+    let codec = TencentFixtureCodec()
+    let (pcm, continuation) = AsyncStream<Data>.makeStream()
+    continuation.yield(Data(repeating: 0x2A, count: 6_400))
+    continuation.finish()
+    let task = Task {
+      try await TencentVoiceClient(transport: transport, codec: codec,
+                                   timeouts: .init(start: .milliseconds(100),
+                                                   handshake: .milliseconds(100),
+                                                   finalResult: .milliseconds(100)))
+        .transcribeLive(configuration: tencentConfiguration(), secretKey: "fixture-key", pcm: pcm) { _ in
+          XCTFail("握手超时前不能回调 partial")
+        }
+    }
+    try await waitUntil { transport.handshakeDelivered }
+    do {
+      _ = try await task.value
+      XCTFail("握手卡住却当成成功")
+    } catch is CancellationError {
+      XCTFail("握手超时被吞成了取消")
+    } catch let error as TencentVoiceError {
+      XCTAssertEqual(error, .timeout)
+    } catch {
+      XCTFail("错误类型不对：\(error)")
+    }
+    XCTAssertFalse(transport.binaryBeforeHandshake)
+    XCTAssertTrue(transport.sentFrameSizes.isEmpty)
+    XCTAssertTrue(transport.sentTexts.isEmpty)
+    XCTAssertEqual(transport.finishCount, 0)
+    XCTAssertGreaterThan(transport.cancelCount, 0)
+  }
+
+  func testTencentFinalWatchdogCancelsAndDoesNotCommitPartial() async throws {
+    let transport = TencentFixtureTransport()
+    transport.responses = ["segment0"]
+    transport.stallWhenNoResponses = true
+    let codec = TencentFixtureCodec()
+    let (pcm, continuation) = AsyncStream<Data>.makeStream()
+    var partials: [String] = []
+    let task = Task {
+      try await TencentVoiceClient(transport: transport, codec: codec,
+                                   timeouts: .init(start: .milliseconds(100),
+                                                   handshake: .milliseconds(100),
+                                                   finalResult: .milliseconds(100)))
+        .transcribeLive(configuration: tencentConfiguration(), secretKey: "fixture-key", pcm: pcm) { partials.append($0) }
+    }
+    continuation.yield(Data(repeating: 0x2A, count: 6_400))
+    continuation.finish()
+    do {
+      let result = try await task.value
+      XCTFail("没有 final 却返回了 \(result)")
+    } catch is CancellationError {
+      XCTFail("final 超时被吞成了取消")
+    } catch let error as TencentVoiceError {
+      XCTAssertEqual(error, .timeout)
+    } catch {
+      XCTFail("错误类型不对：\(error)")
+    }
+    XCTAssertEqual(transport.sentFrameSizes, [6_400])
+    XCTAssertEqual(transport.sentTexts, [TencentVoiceClient.endFrame])
+    XCTAssertEqual(partials, ["你好"])
+    XCTAssertTrue(transport.endFinished)
+    XCTAssertEqual(transport.finishCount, 0)
+    XCTAssertGreaterThan(transport.cancelCount, 0)
+  }
+
+  func testTencentFinalWhileEndSendIsInFlightWaitsForSend() async throws {
+    let transport = TencentFixtureTransport()
+    transport.responses = ["final"]
+    transport.blockEndSend = true
+    let codec = TencentFixtureCodec()
+    let (pcm, continuation) = AsyncStream<Data>.makeStream()
+    let finalSeen = TencentFlag()
+    let task = Task {
+      try await TencentVoiceClient(transport: transport, codec: codec)
+        .transcribeLive(configuration: tencentConfiguration(), secretKey: "fixture-key", pcm: pcm) { text in
+          if text == "你好世界。" { finalSeen.set() }
+        }
+    }
+    continuation.yield(Data(repeating: 0x2A, count: 6_400))
+    continuation.finish()
+    try await waitUntil { transport.endStarted }
+    try await waitUntil { finalSeen.value }
+    transport.releaseEndSend()
+    let result = try await task.value
+    XCTAssertEqual(result, "你好世界。")
+    XCTAssertTrue(transport.endFinished)
+    XCTAssertEqual(transport.finishCount, 1)
+  }
+
+  func testTencentEndSendFailureAfterFinalFailsTheWholeRun() async throws {
+    let transport = TencentFixtureTransport()
+    transport.responses = ["final"]
+    transport.blockEndSend = true
+    let codec = TencentFixtureCodec()
+    let (pcm, continuation) = AsyncStream<Data>.makeStream()
+    let finalSeen = TencentFlag()
+    let task = Task {
+      try await TencentVoiceClient(transport: transport, codec: codec)
+        .transcribeLive(configuration: tencentConfiguration(), secretKey: "fixture-key", pcm: pcm) { text in
+          if text == "你好世界。" { finalSeen.set() }
+        }
+    }
+    continuation.yield(Data(repeating: 0x2A, count: 6_400))
+    continuation.finish()
+    try await waitUntil { transport.endStarted }
+    try await waitUntil { finalSeen.value }
+    transport.releaseEndSend(throwing: .connection)
+    do {
+      _ = try await task.value
+      XCTFail("发送 end 失败却提交了 final")
+    } catch let error as TencentVoiceError {
+      XCTAssertEqual(error, .connection)
+    } catch {
+      XCTFail("错误类型不对：\(error)")
+    }
+    XCTAssertEqual(transport.finishCount, 0)
+  }
+
+  func testTencentPacesEachFrameAfterThePreviousSend() async throws {
+    let transport = TencentFixtureTransport()
+    transport.responses = ["final"]
+    let codec = TencentFixtureCodec()
+    let (pcm, continuation) = AsyncStream<Data>.makeStream()
+    continuation.yield(Data(repeating: 0x2A, count: 6_400))
+    continuation.yield(Data(repeating: 0x2A, count: 6_400))
+    continuation.finish()
+    _ = try await TencentVoiceClient(transport: transport, codec: codec)
+      .transcribeLive(configuration: tencentConfiguration(), secretKey: "fixture-key", pcm: pcm) { _ in }
+    let times = transport.sentTimes
+    XCTAssertEqual(times.count, 2)
+    XCTAssertGreaterThanOrEqual(times[1].timeIntervalSince(times[0]), 0.18,
+                                "第二帧要等上一帧实际发送后约 200ms，不能突发补发")
+  }
+
+  func testTencentCredentialsStayOutOfCodableConfigurationAndOtherProviders() throws {
+    var configuration = tencentConfiguration()
+    configuration.tencentAppID = "1259220000"
+    configuration.tencentSecretID = "AKIDsyntheticSecretId"
+    let data = try JSONEncoder().encode(configuration)
+    let encoded = try XCTUnwrap(String(data: data, encoding: .utf8))
+    XCTAssertFalse(encoded.contains("1259220000"))
+    XCTAssertFalse(encoded.contains("AKIDsyntheticSecretId"))
+    let decoded = try JSONDecoder().decode(CustomServiceConfiguration.self, from: data)
+    XCTAssertEqual(decoded.tencentAppID, "")
+    XCTAssertEqual(decoded.tencentSecretID, "")
+
+    let suite = "msime-tencent-slots-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set("1259220000", forKey: "service.voice.presets.tencent.app_id")
+    defaults.set("AKIDsyntheticSecretId", forKey: "service.voice.presets.tencent.secret_id")
+    defaults.set(VoiceProviderPreset.local.rawValue, forKey: "service.voice.provider")
+    let local = CustomServiceConfiguration.load(.voice, defaults: defaults)
+    XCTAssertEqual(local.tencentAppID, "")
+    XCTAssertEqual(local.tencentSecretID, "")
+  }
+
+  func testTencentConfigurationPinsTheOfficialEndpointAndKeepsItsOwnSlots() throws {
+    let suite = "msime-tencent-config-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set("wss://example.invalid/asr/v2", forKey: "service.voice.presets.tencent.endpoint")
+    defaults.set("1259220000", forKey: "service.voice.presets.tencent.app_id")
+    defaults.set("AKIDsyntheticSecretId", forKey: "service.voice.presets.tencent.secret_id")
+    let preset = CustomServiceConfiguration.loadVoicePreset(.tencent, defaults: defaults)
+    XCTAssertEqual(preset.endpoint, VoiceProviderPreset.tencentEndpoint)
+    XCTAssertEqual(preset.model, VoiceProviderPreset.tencent.models.first)
+    XCTAssertEqual(preset.tencentAppID, "1259220000")
+    XCTAssertEqual(preset.tencentSecretID, "AKIDsyntheticSecretId")
+
+    defaults.set("wss://example.invalid/old", forKey: "service.voice.endpoint")
+    defaults.set(VoiceProviderPreset.tencent.rawValue, forKey: "service.voice.provider")
+    let loaded = CustomServiceConfiguration.load(.voice, defaults: defaults)
+    XCTAssertEqual(loaded.endpoint, VoiceProviderPreset.tencentEndpoint)
+    XCTAssertFalse(try loaded.validatedURL().absoluteString.contains("example.invalid"))
+
+    var saved = preset
+    saved.model = "Hy-ASR-3.0-preview"
+    try saved.save(.voice, token: "", defaults: defaults)
+    XCTAssertEqual(defaults.string(forKey: "service.voice.endpoint"), VoiceProviderPreset.tencentEndpoint)
+    XCTAssertEqual(defaults.string(forKey: "service.voice.presets.tencent.app_id"), "1259220000")
+    XCTAssertEqual(defaults.string(forKey: "service.voice.presets.tencent.secret_id"), "AKIDsyntheticSecretId")
+    XCTAssertNil(defaults.string(forKey: "service.voice.app_key"), "不能挪用豆包字段")
+  }
+
+  func testTencentBatchUploadAndModelListAreRejected() async throws {
+    let configuration = tencentConfiguration()
+    do {
+      _ = try await CustomServiceClient.request(kind: .voice, configuration: configuration,
+                                                pcm: Data([0x01]), token: "fixture-key")
+      XCTFail("腾讯云接受了整段上传")
+    } catch {
+      XCTAssertTrue(error.localizedDescription.contains("边说边识别"))
+    }
+    XCTAssertThrowsError(try ModelCatalogClient.modelsURL(configuration: configuration, kind: .voice))
+    do {
+      _ = try await ModelCatalogClient.fetch(configuration: configuration, kind: .voice, token: "fixture-key")
+      XCTFail("腾讯云调用了模型列表")
+    } catch {
+      XCTAssertFalse(error.localizedDescription.isEmpty)
+    }
+  }
+
+  func testTencentCredentialTestRequestShapeAndSecretKeyControlCharacters() throws {
+    let request = TencentHostCodec.credentialTestRequest(
+      appID: "1259220000", secretID: "AKIDsyntheticSecretId", secretKey: "fixture-key",
+      model: "Hy-ASR-3.0-preview", enableITN: true, enablePunctuation: false)
+    XCTAssertEqual(request["service"] as? String, "voice.asr")
+    let config = try XCTUnwrap(request["config"] as? [String: Any])
+    XCTAssertEqual(config["provider"] as? String, "tencent")
+    XCTAssertEqual(config["app_id"] as? String, "1259220000")
+    XCTAssertEqual(config["secret_id"] as? String, "AKIDsyntheticSecretId")
+    XCTAssertEqual(config["token"] as? String, "fixture-key")
+    XCTAssertEqual(config["enable_itn"] as? Bool, true)
+    XCTAssertEqual(config["enable_punc"] as? Bool, false)
+    XCTAssertNil(config["endpoint"], "不传旧 endpoint")
+    XCTAssertTrue(CustomServiceConfiguration.validTencentSecretKey("fixture-key"))
+    XCTAssertTrue(CustomServiceConfiguration.validTencentSecretKey("line1line2"))
+    XCTAssertFalse(CustomServiceConfiguration.validTencentSecretKey("line1\nline2"))
+    XCTAssertFalse(CustomServiceConfiguration.validTencentSecretKey("line1\rline2"))
+  }
+
   func testDoubaoConnectionTestTreatsAnEmptyTranscriptAsAccepted() async throws {
     let transport = DoubaoRequestFixtureTransport()
     let codec = DoubaoVoiceCoordinator.FrameCodec(
@@ -765,5 +1142,201 @@ extension CustomServiceTests {
         XCTAssertTrue(error.localizedDescription.contains(key.isEmpty ? "API Key" : "401"))
       }
     }
+  }
+}
+
+private struct TencentFixtureCodec: TencentVoiceCodec {
+  func signedURL(appID: String, secretID: String, secretKey: String, model: String,
+                 enableITN: Bool, enablePunctuation: Bool) throws -> URL {
+    URL(string: "wss://asr.cloud.tencent.com/asr/v2/1259220000")!
+  }
+
+  func decode(segments: [TencentVoiceSegment], message: String) throws -> TencentDecodedMessage {
+    switch message {
+    case "handshake":
+      return TencentDecodedMessage(handshake: true, last: false, errorCode: nil, segments: [], text: "")
+    case "segment0":
+      return TencentDecodedMessage(handshake: false, last: false, errorCode: nil,
+                                   segments: [TencentVoiceSegment(text: "你好", stable: false)], text: "你好")
+    case "segment1":
+      return TencentDecodedMessage(
+        handshake: false, last: false, errorCode: nil,
+        segments: [TencentVoiceSegment(text: "你好", stable: true),
+                   TencentVoiceSegment(text: "世界", stable: false)],
+        text: "你好世界")
+    case "final":
+      return TencentDecodedMessage(
+        handshake: false, last: true, errorCode: nil,
+        segments: [TencentVoiceSegment(text: "你好", stable: true),
+                   TencentVoiceSegment(text: "世界", stable: true)],
+        text: "你好世界。")
+    case "finalEmpty":
+      return TencentDecodedMessage(handshake: false, last: true, errorCode: nil,
+                                   segments: segments, text: "")
+    case "prematureFinal":
+      return TencentDecodedMessage(handshake: false, last: true, errorCode: nil,
+                                   segments: segments, text: "错误的最终结果")
+    case "error":
+      return TencentDecodedMessage(handshake: false, last: true, errorCode: 4002, segments: [], text: "")
+    default:
+      throw TencentVoiceError.protocolViolation
+    }
+  }
+
+  func testCredential(appID: String, secretID: String, secretKey: String, model: String,
+                      enableITN: Bool, enablePunctuation: Bool) async throws -> String {
+    "fixture"
+  }
+}
+
+private final class TencentFlag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stored = false
+
+  var value: Bool { lock.withLock { stored } }
+  func set() { lock.withLock { stored = true } }
+}
+
+private final class TencentFixtureTransport: TencentVoiceTransport, @unchecked Sendable {
+  var responses: [String] = []
+  var closeAfterHandshake = false
+  var neverResponds = false
+  var blockEndSend = false
+  var stallHandshake = false
+  var stallWhenNoResponses = false
+
+  private enum EndSendDecision {
+    case wait, cancelled, release(TencentVoiceError?)
+  }
+
+  private let lock = NSLock()
+  private var endContinuation: CheckedContinuation<Void, Error>?
+  private var receiveContinuation: CheckedContinuation<Void, Error>?
+  private var releaseRequested = false
+  private var releaseError: TencentVoiceError?
+  private var cancelled = false
+  private(set) var endStarted = false
+  private(set) var endFinished = false
+  private(set) var handshakeDelivered = false
+  private(set) var binaryBeforeHandshake = false
+  private(set) var sentFrameSizes: [Int] = []
+  private(set) var sentTimes: [Date] = []
+  private(set) var sentTexts: [String] = []
+  private(set) var finishCount = 0
+  private(set) var cancelCount = 0
+
+  func start(endpoint: URL) async throws {}
+
+  func send(binary frame: Data) async throws {
+    lock.withLock {
+      if !handshakeDelivered { binaryBeforeHandshake = true }
+      sentFrameSizes.append(frame.count)
+      sentTimes.append(Date())
+    }
+  }
+
+  func send(text: String) async throws {
+    let shouldBlock = lock.withLock { () -> Bool in
+      sentTexts.append(text)
+      endStarted = true
+      return blockEndSend
+    }
+    if shouldBlock {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        let decision: EndSendDecision = lock.withLock {
+          if cancelled { return .cancelled }
+          if releaseRequested { return .release(releaseError) }
+          endContinuation = continuation
+          return .wait
+        }
+        switch decision {
+        case .wait: break
+        case .cancelled: continuation.resume(throwing: CancellationError())
+        case .release(let error):
+          if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+        }
+      }
+    }
+    lock.withLock { endFinished = true }
+  }
+
+  private enum ReceiveAction {
+    case handshake, response(String), closed, wait, cancelled
+  }
+
+  func receiveText() async throws -> String {
+    while true {
+      let action: ReceiveAction = lock.withLock {
+        if cancelled { return .cancelled }
+        if !handshakeDelivered {
+          handshakeDelivered = true
+          return .handshake
+        }
+        if closeAfterHandshake { return .closed }
+        if let next = responses.first, !((next == "final" || next == "finalEmpty") && !endStarted) {
+          responses.removeFirst()
+          return .response(next)
+        }
+        return .wait
+      }
+      switch action {
+      case .handshake:
+        if stallHandshake {
+          try await waitForCancellation()
+          throw CancellationError()
+        }
+        return "handshake"
+      case .response(let text): return text
+      case .closed: throw DoubaoWebSocketTransport.Failure.closed
+      case .cancelled: throw CancellationError()
+      case .wait:
+        if stallWhenNoResponses {
+          try await waitForCancellation()
+          throw CancellationError()
+        }
+        try await Task.sleep(nanoseconds: 1_000_000)
+      }
+    }
+  }
+
+  /// 真正卡在 await 上，只有产品层取消传输时才由 `cancel()` 放开；不在 fixture 里另设超时。
+  private func waitForCancellation() async throws {
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      let alreadyCancelled = lock.withLock { () -> Bool in
+        if cancelled { return true }
+        receiveContinuation = continuation
+        return false
+      }
+      if alreadyCancelled { continuation.resume(throwing: CancellationError()) }
+    }
+  }
+
+  func finish() {
+    lock.withLock { finishCount += 1 }
+  }
+
+  func cancel() {
+    let (endWaiting, receiveWaiting) = lock.withLock { () -> (CheckedContinuation<Void, Error>?, CheckedContinuation<Void, Error>?) in
+      cancelled = true
+      cancelCount += 1
+      let end = endContinuation
+      let receive = receiveContinuation
+      endContinuation = nil
+      receiveContinuation = nil
+      return (end, receive)
+    }
+    endWaiting?.resume(throwing: CancellationError())
+    receiveWaiting?.resume(throwing: CancellationError())
+  }
+
+  func releaseEndSend(throwing error: TencentVoiceError? = nil) {
+    let continuation = lock.withLock { () -> CheckedContinuation<Void, Error>? in
+      releaseRequested = true
+      releaseError = error
+      let waiting = endContinuation
+      endContinuation = nil
+      return waiting
+    }
+    if let error { continuation?.resume(throwing: error) } else { continuation?.resume() }
   }
 }

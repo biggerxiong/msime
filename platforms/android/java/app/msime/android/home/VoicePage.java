@@ -24,6 +24,7 @@ import app.msime.android.OfflineImportPolicy;
 import app.msime.android.ResourcePackService;
 import app.msime.android.ResourcePacks;
 import app.msime.android.TextPolicy;
+import app.msime.android.TencentAsrCodec;
 import app.msime.android.VoiceConfiguration;
 import app.msime.android.VoicePolishPolicy;
 import app.msime.android.VoicePolishSettingsPolicy;
@@ -45,9 +46,9 @@ import org.json.JSONObject;
 /**
  * 语音输入页：识别服务及其密钥，识别语言、自动添加标点、语音标点、离线识别、启动方式，以及隐私组的「上传语音以改进识别」。
  *
- * <p>识别服务写共享偏好的 `voice_input.asr_provider`，密钥、接口和模型写同一对象里的 `asr_token` / `asr_tokens`、`asr_app_key`、`doubao_auth_mode`、`asr_endpoint`、`asr_model`、`asr_resource_id`，键盘经共享解析读它们，这里不另存一份。切换服务和凭据分槽的规则在 {@link VoiceProviderPolicy}。密钥只在本机：设置同步只带识别语言。
+ * <p>识别服务写共享偏好的 `voice_input.asr_provider`，密钥、接口和模型写同一对象里的 `asr_token` / `asr_tokens`、`asr_app_key`、`tencent_app_id`、`tencent_secret_id`、`doubao_auth_mode`、`asr_endpoint`、`asr_model`、`asr_resource_id`，键盘经共享解析读它们，这里不另存一份。腾讯云的三项凭据见 {@link TencentVoiceSettingsRows}，接口固定为共享层现签的官方地址，不提供自定义地址。切换服务和凭据分槽的规则在 {@link VoiceProviderPolicy}。密钥只在本机：设置同步只带识别语言。
  *
- * <p>键盘读同一批存储：语言是共享偏好的 `voice_input.language`（普通话 `zh-cn`、粤语 `yue`、英语 `en`、普通话 + 英语 `auto`）；自动标点绑定已有的 `voice_input.doubao_enable_punc`，只决定豆包请求时要不要标点，其他识别器下置灰并指向「语音标点」；「语音标点」写共享偏好的 `voice_input.punctuation_mode`（{@link VoicePunctuation}），键盘和识别窗口在所有识别服务和润色之后、上屏之前按它处理；离线识别只有 Android 有，在 {@link AndroidLocalSettings} 的 `platform.android.voice_offline_fallback`；启动方式没有自己的字段，由本地设置的长按空格（`platform.android.space_voice`）和共享偏好的 `touch_voice_shortcut` 联合派生；组合项开启长按空格并保留工具栏选择，「无」关闭两个快捷入口。
+ * <p>键盘读同一批存储：语言是共享偏好的 `voice_input.language`（普通话 `zh-cn`、粤语 `yue`、英语 `en`、普通话 + 英语 `auto`）；自动标点绑定已有的 `voice_input.doubao_enable_punc`，对豆包决定要不要标点，对腾讯云只控制是否保留句末句号，其他识别器下置灰并指向「语音标点」；「语音标点」写共享偏好的 `voice_input.punctuation_mode`（{@link VoicePunctuation}），键盘和识别窗口在所有识别服务和润色之后、上屏之前按它处理；离线识别只有 Android 有，在 {@link AndroidLocalSettings} 的 `platform.android.voice_offline_fallback`；启动方式没有自己的字段，由本地设置的长按空格（`platform.android.space_voice`）和共享偏好的 `touch_voice_shortcut` 联合派生；组合项开启长按空格并保留工具栏选择，「无」关闭两个快捷入口。
  *
  * <p>本地识别（识别服务选「本地模型」，或打开离线识别）用 `voice_input.asr_model_path` 指向的模型。选了本地模型或打开离线识别时出现「本地模型」组：列出共享目录里手机可用的模型，可以下载、取消、选用和删除，下载经 {@link ResourcePackService} 排队，装在 `filesDir/voice-models/<id>`（{@link LocalVoiceModels}），下载完成且还没选用模型时自动选用。
  *
@@ -78,7 +79,7 @@ public final class VoicePage extends ReloadingDetailPage {
      *
      * @param runtimeReady 本地语音运行库已可用：安装包自带，或 voice-runtime 资源包已装好
      * @param runtimePack 共享层列出的 voice-runtime 资源包（状态和下载大小），读不出来时为 null
-     * @param resolvedProvider 共享解析给出的识别服务，没有可用配置（键盘用系统识别）时为 null
+     * @param resolvedProvider 设置页认为可用的识别服务；腾讯云按本地三项字段检查。没有可用配置时为 null
      * @param models 共享目录里手机可用的本地模型
      * @param modelsError 读模型目录失败时的错误码，读到了为 null
      * @param polishConfigured 共享解析给出了润色配置：开关打开时键盘会润色
@@ -146,7 +147,11 @@ public final class VoicePage extends ReloadingDetailPage {
     @Nullable private static State read(Context context) {
         JSONObject preferences = KeyboardSheets.preferences(context);
         if (preferences == null) return null;
-        VoiceConfiguration configuration = VoiceConfiguration.read(HostStore.directory(context), "settings");
+        JSONObject voice = preferences.optJSONObject("voice_input");
+        String selectedProvider = InputViewValuePolicy.textOr(voice, "asr_provider", "");
+        // 腾讯云的签名地址只在开始识别时现取；设置页只做本地字段检查，不为状态判断签名。
+        VoiceConfiguration configuration = TencentAsrCodec.isProvider(selectedProvider)
+            ? null : VoiceConfiguration.read(HostStore.directory(context), "settings");
         ResourcePacks.Pack runtime = ResourcePacks.pack(context.getFilesDir(), ResourcePacks.VOICE_RUNTIME);
         boolean runtimeReady = (runtime != null && runtime.installed()) || bundledRuntime();
         List<LocalVoiceModels.Model> models = List.of();
@@ -156,11 +161,16 @@ public final class VoicePage extends ReloadingDetailPage {
         } catch (ResourcePacks.Failure error) {
             modelsError = error.code();
         }
-        return new State(preferences, AndroidLocalSettings.load(context),
-            // 按用户选的服务判断，而不是按解析结果：选了豆包还没填密钥时开关照样能设，填好后生效，不该说「当前识别服务不支持」。
-            DoubaoAsrPolicy.PROVIDER.equals(InputViewValuePolicy.textOr(preferences.optJSONObject("voice_input"),
-                "asr_provider", "")), runtimeReady, runtime, configuration.provider(),
-            models, modelsError, configuration.polish() != null,
+        // 按用户选的服务判断，而不是按解析结果：选了豆包或腾讯云还没填密钥时开关照样能设，
+        // 填好后生效，不该说「当前识别服务不支持」。
+        boolean punctuationSupported = DoubaoAsrPolicy.PROVIDER.equals(selectedProvider)
+            || TencentAsrCodec.isProvider(selectedProvider);
+        String resolvedProvider = configuration != null ? configuration.provider()
+            : TencentAsrCodec.configured(voice) ? TencentAsrCodec.PROVIDER : null;
+        boolean polishConfigured = configuration != null ? configuration.polish() != null
+            : VoiceConfiguration.polishConfigured(HostStore.directory(context));
+        return new State(preferences, AndroidLocalSettings.load(context), punctuationSupported,
+            runtimeReady, runtime, resolvedProvider, models, modelsError, polishConfigured,
             VoiceRecognitionActivity.available(context), VoiceProviderCatalog.read());
     }
 
@@ -203,10 +213,17 @@ public final class VoicePage extends ReloadingDetailPage {
             .help("识别后在独立窗口选择翻译语言、预览并插入译文");
 
         boolean punctuation = voice.optBoolean("doubao_enable_punc", true);
-        GroupCard.Row punctuationRow = recognition.toggle("自动添加标点",
-            state.punctuationSupported() ? null : "只对豆包生效；其他识别服务的标点用下面的「语音标点」",
-            punctuation, checked -> saveVoice("doubao_enable_punc", checked))
-            .help("只决定豆包识别要不要在结果里加标点。本地模型、系统识别和其他服务自己会加标点，要去掉或替换它们，用下面的「语音标点」");
+        boolean tencentPunctuation = TencentAsrCodec.isProvider(
+            InputViewValuePolicy.textOr(voice, "asr_provider", ""));
+        String punctuationDetail = state.punctuationSupported()
+            ? (tencentPunctuation ? "腾讯云混元只控制是否保留句末句号" : null)
+            : "只对豆包和腾讯云混元生效；其他识别服务的标点用下面的「语音标点」";
+        // 腾讯云的 filter_punc 只过滤句末句号，不能把这一项说成全标点开关。
+        String punctuationHelp = tencentPunctuation
+            ? "腾讯云混元不会额外添加标点：开启时保留服务返回的标点，关闭时只去掉句末句号。其他标点处理用下面的「语音标点」"
+            : "只决定豆包识别要不要在结果里加标点。本地模型、系统识别和其他服务自己会加标点，要去掉或替换它们，用下面的「语音标点」";
+        GroupCard.Row punctuationRow = recognition.toggle("自动添加标点", punctuationDetail,
+            punctuation, checked -> saveVoice("doubao_enable_punc", checked)).help(punctuationHelp);
         punctuationRow.setEnabled(state.punctuationSupported());
 
         String punctuationMode = VoicePunctuation.mode(voice.opt("punctuation_mode"));
@@ -274,9 +291,13 @@ public final class VoicePage extends ReloadingDetailPage {
     private void serviceGroup(LinearLayout target, JSONObject voice, State state) {
         String provider = InputViewValuePolicy.textOr(voice, "asr_provider", "");
         GroupCard service = GroupCard.add(sectionColumn(target, "服务"), "识别服务");
+        // 腾讯云单独用共享纯校验的固定问题文案：模型非法不能误说成凭据缺失，也不回显输入。
         String status = VoiceProviderPolicy.LOCAL.equals(provider)
             ? VoiceProviderPolicy.localStatus(selectedModel(voice, state) != null, state.runtimeReady())
-            : VoiceProviderPolicy.status(provider, state.resolvedProvider(), state.platformRecognizerAvailable());
+            : TencentAsrCodec.isProvider(provider)
+                ? TencentAsrCodec.configurationProblem(voice)
+                : VoiceProviderPolicy.status(provider, state.resolvedProvider(),
+                    state.platformRecognizerAvailable());
         if (!state.catalog().available()) service.note("服务目录暂不可用，请稍后返回重试。");
         service.nav("识别服务", status, state.catalog().asrLabel(provider), () -> pickProvider(provider, state))
             .setEnabled(state.catalog().available());
@@ -307,6 +328,19 @@ public final class VoicePage extends ReloadingDetailPage {
                 value -> saveVoice("asr_resource_id", value)));
             testRow(service, "voice.asr");
             service.help("在火山引擎控制台开通豆包流式语音识别后获取密钥。密钥只保存在本机，不随设置同步。");
+            return;
+        }
+        if (TencentAsrCodec.isProvider(provider)) {
+            // 腾讯云用 AppID、SecretID 和 SecretKey 三项凭据，接口固定为共享层现签的官方地址。
+            TencentVoiceSettingsRows.render(requireContext(), service, voice, hasToken,
+                (member, value) -> saveVoice(member, value),
+                () -> editToken("asr", provider, "SecretKey"));
+            String model = InputViewValuePolicy.textOr(voice, "asr_model", "").trim();
+            service.nav("模型", null, model.isEmpty() ? "默认" : HomeTextPolicy.shortLabel(model),
+                () -> editText("模型", "留空使用腾讯云混元的默认模型", model,
+                    value -> saveVoice("asr_model", value)));
+            testRow(service, "voice.asr");
+            service.help("在腾讯云控制台开通语音识别后获取 AppID、SecretID 与 SecretKey。三项凭据只保存在本机，不随设置同步；接口固定为官方签名地址。");
             return;
         }
         service.nav("API Key", null, hasToken ? "已设置" : "未设置", () -> editToken("asr", provider, "API Key"));

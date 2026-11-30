@@ -38,6 +38,14 @@ inline constexpr std::string_view voice_missing_model_message = "ASR 模型名�
 // MSIME-Windows ends this sentence with "请检查 config.toml。"; here the same fields are edited in the settings page.
 inline constexpr std::string_view voice_doubao_start_message =
     "无法启动豆包流式语音识别。请检查“语音输入”设置中的接口地址、凭据和资源 ID。";
+// 腾讯云只读 AppID、SecretID 和 SecretKey；地址固定，签名失败通常是这三项不完整或无效。
+inline constexpr std::string_view voice_tencent_start_message =
+    "无法启动腾讯云语音识别。请检查“语音输入”设置中的 AppID、SecretID 和 SecretKey。";
+inline constexpr std::string_view voice_tencent_missing_credentials_message =
+    "请先在设置的“语音输入”分区填写腾讯云的 AppID 和 SecretID。";
+// 腾讯云的 SecretKey 复用令牌槽位，但设置页上的这一栏叫「SecretKey」，不能报成通用的 API Token。
+inline constexpr std::string_view voice_tencent_missing_secret_key_message =
+    "请先在设置的“语音输入”分区填写腾讯云的 SecretKey。";
 // Windows 隐私设置拒绝了桌面应用的麦克风访问（WASAPI 返回 E_ACCESSDENIED）。对应 macOS 的「请在系统设置允许麦克风访问」，这里写出 Windows 设置里那个开关的位置。
 inline constexpr std::string_view voice_microphone_permission_message =
     "请在 Windows 设置 › 隐私和安全性 › 麦克风 中允许桌面应用访问麦克风。";
@@ -140,6 +148,10 @@ struct VoiceStartConfig {
   std::string_view model_path{};
   // Windows 系统识别（SAPI）：不需要 Token、接口地址、模型名，也不需要下载模型；识别器和语言是否可用在开始录音前另行检查（system_asr_start_problem）。
   bool system = false;
+  // 腾讯云混元流式识别：地址固定为官方基地址，签名在开始录音前现取；只读这两个凭据和已有的 SecretKey。
+  bool tencent = false;
+  std::string_view tencent_app_id{};
+  std::string_view tencent_secret_id{};
 };
 
 enum class VoiceStartCheck { Ready, Disabled, Rejected };
@@ -162,6 +174,19 @@ constexpr VoiceStartVerdict voice_start_verdict(const VoiceStartConfig &config) 
                ? VoiceStartVerdict{VoiceStartCheck::Rejected, voice_missing_local_model_message,
                                    VoiceFailure::MissingLocalModel}
                : VoiceStartVerdict{};
+  // 腾讯云按 provider 路由，不认存着的接口地址；它自己的 SecretKey 也在这里判，避免报成通用的 API Token。
+  if (config.tencent)
+  {
+    if (config.token.empty())
+      return {VoiceStartCheck::Rejected, voice_tencent_missing_secret_key_message,
+              VoiceFailure::MissingToken};
+    if (config.tencent_app_id.empty() || config.tencent_secret_id.empty())
+      return {VoiceStartCheck::Rejected, voice_tencent_missing_credentials_message};
+    if (!secure_voice_endpoint(config.endpoint, true))
+      return {VoiceStartCheck::Rejected, voice_tencent_start_message};
+    // 模型可以为空，共享层会回落到目录里的默认模型。
+    return {};
+  }
   if (config.token.empty())
     return {VoiceStartCheck::Rejected, voice_missing_token_message, VoiceFailure::MissingToken};
   // MSIME-Windows hands an incomplete Doubao configuration to the streaming client, whose Start() refuses it; a batch provider's gaps surface in Recognize().

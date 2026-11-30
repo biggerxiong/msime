@@ -68,6 +68,7 @@ export function VoiceInputBasicsSection({
         harmony={harmony}
         android={android}
         windows={windows}
+        linux={linux}
         localVoiceAvailable={localVoiceAvailable}
         nativeVoicePlatform={nativeVoicePlatform}
         harmonyUnsupportedAsr={harmonyUnsupportedAsr}

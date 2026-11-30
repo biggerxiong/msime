@@ -1498,6 +1498,8 @@ int wmain(int argc, wchar_t **argv) {
           next.polish_provider = input.value("polish_provider", std::string{});
           next.token = provider_token(input, "asr_tokens", "asr_token",
                                       next.asr_provider);
+          next.tencent_app_id = input.value("tencent_app_id", std::string{});
+          next.tencent_secret_id = input.value("tencent_secret_id", std::string{});
           next.app_key = input.value("asr_app_key", std::string{});
           next.doubao_auth_mode = input.value("doubao_auth_mode", std::string{});
           next.resource_id = doubao_resource_id(input.value("asr_resource_id", std::string{}));

@@ -422,7 +422,7 @@ char *msime_client_import_settings(const uint8_t *directory, size_t directory_le
 /* The transcription provider and optional rewrite this device is configured for, read from an
  * absolute preferences directory. Response value: {provider:{...}|null, polish:{...}|null, punctuationMode}; both
  * absent means nothing is configured and the host uses whatever it falls back to. punctuationMode 是 voice_input.punctuation_mode 归一后的取值（auto、omit_trailing、omit_all、space，不认识的值给 auto），宿主把它交给 msime_client_voice_punctuation。 Contains
- * credentials: never log the response; release with msime_client_string_free. provider.requestFormat 是请求格式："multipart"（OpenAI 兼容的 /audio/transcriptions）、"chat_audio"（Chat Completions 带 input_audio，阿里云百炼）、"doubao_websocket" 或 "local"；宿主按它挑请求构造，不按 provider 名字判断。 */
+ * credentials: never log the response; release with msime_client_string_free. provider.requestFormat 是请求格式："multipart"（OpenAI 兼容的 /audio/transcriptions）、"chat_audio"（Chat Completions 带 input_audio，阿里云百炼）、"doubao_websocket"、"tencent_websocket" 或 "local"；宿主按它挑请求构造，不按 provider 名字判断。 */
 char *msime_client_mobile_voice_configuration(const uint8_t *directory, size_t length);
 /* 全局主题选择器：{themes:[{id,title,platforms,appearance,preview,candidate,keyboard},...],default:"system"}。只列出本库编译到的平台提供的主题，按选择器顺序：system, native（仅 iOS）, shuishan, light, paper, night, ink, custom。platforms 为提供该主题的宿主（如 ["ios"]），null 表示所有宿主。appearance is "light"|"dark"|null; preview {background,panel,accent,text}, candidate and keyboard are the built-in palettes and are null for system, native and custom. Keys are snake_case. Hosts keep no copy of the ids, titles or colours. */
 char *msime_client_theme_catalog(void);
@@ -720,6 +720,32 @@ char *msime_client_voice_credential_issue(const uint8_t *provider, size_t provid
  * socket_host 不含 IPv6 方括号，host_header 保留方括号与非默认端口，request_target 使用 URL 库序列化的路径与查询。
  * 不访问网络，失败不回显输入；返回缓冲区用 msime_client_string_free 释放。 */
 char *msime_client_voice_websocket_endpoint(const uint8_t *endpoint, size_t length);
+/* 腾讯云混元解码请求的外层 JSON 上限。合法的 1 MiB 原始消息经 JSON 再转义约两倍，另加有界历史分句；
+ * 解析出的原始 message 仍由共享解码器限制在 1 MiB。宿主传入更大的缓冲区时应先自行拒绝。 */
+#define MSIME_TENCENT_ASR_DECODE_REQUEST_MAX_BYTES (2u * 1048576u + 256u * 1024u)
+/* 腾讯云三项凭据与模型名的纯校验，不联网、不签名、不判断账号是否开通模型。请求（<=32768 字节，缺字段按空）：
+ * {app_id?:string,secret_id?:string,secret_key?:string,model?:string}。
+ * app_id 是数字 AppID（最多 64 字节），secret_id 是字母数字下划线短横线（最多 256 字节），secret_key 必须是 ASCII；
+ * model 空表示回退默认模型，否则最多 128 个 ASCII 字节，只允许字母、数字、点、下划线和短横线。
+ * value 为 {issue:null|"app_id"|"secret_id"|"secret_key"|"model"}，按这个顺序报告第一个问题。
+ * 请求含 SecretKey，失败固定为 invalid Tencent ASR configuration，不回显输入；返回缓冲区用 msime_client_string_free 释放。 */
+char *msime_client_tencent_asr_configuration_issue(const uint8_t *request, size_t length);
+/* 生成腾讯云混元流式识别带签名的 wss 地址，仅供原生宿主在每次开始识别时现取，不得缓存。JSON 请求（<=32768 字节）：
+ * {endpoint?:string,app_id:string,secret_id:string,secret_key:string,model?:string,enable_itn?:bool,enable_punc?:bool}。
+ * app_id 是数字 AppID（最多 64 字节），secret_id 是字母数字下划线短横线（最多 256 字节），secret_key 必须是 ASCII；
+ * endpoint 只接受空或官方基地址 wss://asr.cloud.tencent.com/asr/v2（末尾 / 可选），model 空则用 Hy-ASR-3.0-preview，
+ * 非空模型与配置校验同规则：最多 128 个 ASCII 字节，只允许字母、数字、点、下划线和短横线；enable_itn 与 enable_punc 缺省为 true。
+ * value 为 {url:string}；地址五分钟有效，签名地址、原始请求和返回都属于敏感数据，
+ * 不能记录、缓存或落盘。配置不合法时错误固定为 invalid Tencent ASR configuration，不回显输入；
+ * 返回缓冲区用 msime_client_string_free 释放。 */
+char *msime_client_tencent_asr_websocket_url(const uint8_t *request, size_t length);
+/* 解码一帧腾讯云混元流式识别消息并按句 index 拼接。JSON 请求外层见
+ * MSIME_TENCENT_ASR_DECODE_REQUEST_MAX_BYTES，解析出的 message 原始长度仍限 1 MiB：
+ * {segments?:[{text:string,stable:bool}],message:string}。value 为 {handshake,last,error_code,segments,text}；
+ * segments 是上一条消息解出的分句，同一 index 的中间结果不会覆盖 stable 句；error_code 非 null 时 segments 与 text 为空。
+ * 原始请求和转写全文都属于敏感数据，不能记录、缓存或落盘；解不开的消息返回错误，错误文字不回显消息正文；
+ * 返回缓冲区用 msime_client_string_free 释放。 */
+char *msime_client_tencent_asr_decode_message(const uint8_t *request, size_t length);
 char *msime_client_voice_start(uint64_t session);
 char *msime_client_voice_cancel(uint64_t session);
 /* Capture bounded mono 16 kHz samples. The JSON result is transient audio and
@@ -1280,9 +1306,12 @@ char *msime_client_voice_provider_stream_events(
     const uint8_t *query, size_t query_length, const uint8_t *socket_path,
     size_t socket_length, msime_client_voice_update_callback callback,
     msime_client_voice_status_callback status_callback, void *context);
-/* Normalized microphone level in [0, 1]; never transcript text or audio.
- * Callback runs synchronously on the caller thread and must not throw.
- * All three stream calls return {"ok":true,"value":{"text":...}} on success and value null when the provider gave no result. A provider that names a missing optional dependency returns {"ok":false,"error":"voice_dependency_missing:websockets"}, "voice_dependency_missing:recorder" or "voice_dependency_missing:local_asr". */
+/* 归一化麦克风电平，范围 [0, 1]；绝不是转写文本或音频。
+ * 回调在调用线程上同步运行，不得抛出异常。
+ * 三个流式调用成功时返回 {"ok":true,"value":{"text":...}}，provider 没有结果时 value 为 null。
+ * provider 指出缺少可选依赖时返回 {"ok":false,"error":"voice_dependency_missing:websockets"}、
+ * "voice_dependency_missing:recorder"、"voice_dependency_missing:local_asr" 或
+ * "voice_dependency_missing:host_api"。 */
 typedef void (*msime_client_voice_level_callback)(float level, void *context);
 /* Return true to stop a streaming provider read. The callback runs on the
  * provider worker at least every 100ms and must not throw. */

@@ -923,6 +923,8 @@ target_link_libraries(voice-failure-messages-test PRIVATE msime-voice-providers 
 add_test(NAME voice-failure-messages COMMAND voice-failure-messages-test)
 add_executable(doubao-voice-request-test tests/voice/DoubaoVoiceRequestTest.mm src/voice/DoubaoVoiceRequest.mm)
 target_compile_options(doubao-voice-request-test PRIVATE -fobjc-arc -Wall -Wextra -Werror -UNDEBUG)
+# 只有这个测试目标拿到腾讯回环地址和短超时注入；生产输入法不含测试地址路径。
+target_compile_definitions(doubao-voice-request-test PRIVATE MSIME_TENCENT_VOICE_TESTING)
 target_link_libraries(doubao-voice-request-test PRIVATE apple-client "-framework Foundation")
 add_test(NAME doubao-voice-request COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/voice/doubao_voice_fixture.py" "$<TARGET_FILE:doubao-voice-request-test>")
 # Above the fixture's own 60 s client limit plus the 3 s stack sample it takes of a hung client, so a hang reports where it is stuck instead of being killed silently.
@@ -1741,6 +1743,23 @@ foreach(msime_target IN LISTS MSIME_VOICE_SERVICE_TARGETS)
   get_target_property(msime_target_sources ${msime_target} SOURCES)
   if(msime_target_sources AND "src/voice/VoiceInputService.mm" IN_LIST msime_target_sources)
     target_link_libraries(${msime_target} PRIVATE msime-voice-local-asr)
+  endif()
+endforeach()
+
+# InputController.mm 的菜单会打开腾讯云语音设置的独立窗口。控制器测试直接 include
+# InputController.mm，不一定把 src/input/InputController.mm 列进 target sources；这些目标都同时
+# 编译 HUD 面板和豆包请求，所以按这两个源文件识别控制器目标，统一补上窗口实现，避免产品、
+# shortcut 和每个语音/词典/候选测试各写一遍。
+get_property(MSIME_CONTROLLER_WINDOW_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(msime_target IN LISTS MSIME_CONTROLLER_WINDOW_TARGETS)
+  get_target_property(msime_target_sources ${msime_target} SOURCES)
+  if(NOT msime_target_sources
+     OR NOT "src/input/InputModeHUDPanel.mm" IN_LIST msime_target_sources
+     OR NOT "src/voice/DoubaoVoiceRequest.mm" IN_LIST msime_target_sources)
+    continue()
+  endif()
+  if(NOT "src/voice/TencentVoiceSettingsWindow.mm" IN_LIST msime_target_sources)
+    target_sources(${msime_target} PRIVATE src/voice/TencentVoiceSettingsWindow.mm)
   endif()
 endforeach()
 

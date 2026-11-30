@@ -18,6 +18,7 @@ fn voice_catalog_preserves_settings_order_and_uses_runtime_defaults() {
             "bailian",
             "zhipu",
             "minimax",
+            "tencent",
             "custom"
         ]
     );
@@ -83,6 +84,11 @@ fn new_asr_presets_match_the_reference_endpoints() {
     let minimax = find("minimax");
     assert_eq!(minimax.endpoint, "https://api.minimax.cn/v1/speech_to_text");
     assert_eq!(minimax.model, "asr-1.0");
+    // 腾讯云混元流式识别走自有的 WebSocket 协议与签名，不走 HTTP 表单。
+    let tencent = find("tencent");
+    assert_eq!(tencent.endpoint, "wss://asr.cloud.tencent.com/asr/v2");
+    assert_eq!(tencent.model, "Hy-ASR-3.0-preview");
+    assert_eq!(asr_request_format("tencent"), Some("tencent_websocket"));
     let custom = find("custom");
     assert!(custom.endpoint.is_empty() && custom.model.is_empty());
     for provider in ["zhipu", "minimax", "custom"] {

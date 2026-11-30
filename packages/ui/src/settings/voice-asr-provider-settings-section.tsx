@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { VoiceInputPreferences } from "../index";
 import { defaultVoiceInput, voiceAsrTokenLabel } from "./voice-input-defaults";
-import { ASR_PROVIDER_DEFAULTS } from "../voice/voice-providers";
+import { ASR_PROVIDER_DEFAULTS, isTencentAsrProvider } from "../voice/voice-providers";
 import { MoreOptions } from "../core/platform-controls";
 import { DoubaoAuthModeSection } from "./doubao-auth-mode-section";
 import { DoubaoResourceIdSection } from "./doubao-resource-id-section";
@@ -50,13 +50,16 @@ export function VoiceAsrProviderSettingsSection({
   foldAdvanced = false,
   advanced,
 }: VoiceAsrProviderSettingsSectionProps) {
-  const isDoubao = voiceInput.asr_provider === "doubao";
-  if (!showProviderSettings || (!serviceVoice && !isDoubao)) return null;
+  const provider = String(voiceInput.asr_provider ?? "");
+  const isDoubao = provider === "doubao";
+  // 腾讯云的三项凭据和固定地址都在原生入口配置，共享页不画通用 Token、地址、模型或资源 ID。
+  if (!showProviderSettings || isTencentAsrProvider(provider) || (!serviceVoice && !isDoubao))
+    return null;
 
   // 豆包没有可选的识别模型，它的识别请求也不读 `asr_model`（macOS 的 DoubaoVoiceRequest 只取接口、密钥、App Key、资源 ID、鉴权方式和热词表），所以选豆包时不画这一行。
   const model = serviceVoice && !isDoubao && (
     <VoiceModelSection
-      models={ASR_PROVIDER_DEFAULTS[String(voiceInput.asr_provider)]?.models ?? []}
+      models={ASR_PROVIDER_DEFAULTS[provider]?.models ?? []}
       value={voiceInput.asr_model ?? ""}
       onChange={(asr_model) => updateVoice({ asr_model })}
     />
@@ -102,11 +105,7 @@ export function VoiceAsrProviderSettingsSection({
   );
   const documentation =
     serviceVoice &&
-    providerPresetControls(
-      "识别服务",
-      ASR_PROVIDER_DEFAULTS[String(voiceInput.asr_provider)],
-      providerPresetClassName,
-    );
+    providerPresetControls("识别服务", ASR_PROVIDER_DEFAULTS[provider], providerPresetClassName);
 
   if (foldAdvanced)
     return (

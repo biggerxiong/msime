@@ -2674,6 +2674,12 @@ pub struct VoiceInputPreferences {
     /// user noticed, and the old key was gone the moment they retyped.
     #[serde(default)]
     pub asr_tokens: BTreeMap<String, String>,
+    /// 腾讯云语音识别 AppID（账号中心获取的数字标识）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tencent_app_id: String,
+    /// 腾讯云语音识别 SecretId（API 密钥管理获取，SecretKey 存于 `asr_token` / `asr_tokens["tencent"]`）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tencent_secret_id: String,
     #[serde(default)]
     pub asr_endpoint: String,
     #[serde(default)]
@@ -2810,6 +2816,8 @@ impl Default for VoiceInputPreferences {
             doubao_auth_mode: default_doubao_auth_mode(),
             asr_token: String::new(),
             asr_tokens: BTreeMap::new(),
+            tencent_app_id: String::new(),
+            tencent_secret_id: String::new(),
             asr_endpoint: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async".into(),
             asr_model: String::new(),
             asr_model_path: String::new(),
@@ -5637,8 +5645,31 @@ fn default_shuangpin_helpcode() -> HelpcodePreferences {
     }
 }
 
+/// 腾讯云 `AppID` 的共享校验：先 `trim`，请求要求非空的 ASCII 数字且最多 64 字节。
+/// `allow_empty` 供偏好逐项保存使用：未填写时保留空串，不影响其他识别服务。
+pub fn valid_tencent_app_id(value: &str, allow_empty: bool) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return allow_empty;
+    }
+    value.len() <= 64 && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// 腾讯云 `SecretID` 的共享校验：先 `trim`，ASCII 字母数字、下划线或短横线，最多 256 字节。
+/// `allow_empty` 与 [`valid_tencent_app_id`] 相同，用于偏好逐项保存。
+pub fn valid_tencent_secret_id(value: &str, allow_empty: bool) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return allow_empty;
+    }
+    value.len() <= 256
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
 /// Persisted recognition provider identifiers. Hosts expose only the providers they implement: `system` is the platform speech adapter, not a cloud profile, and `local` is an installed on-device sherpa-onnx model directory named by `asr_model_path`, which needs a host built with the recognizer behind it.
-pub const ASR_PROVIDERS: [&str; 12] = [
+pub const ASR_PROVIDERS: [&str; 13] = [
     "doubao",
     "siliconflow",
     "openai",
@@ -5648,6 +5679,7 @@ pub const ASR_PROVIDERS: [&str; 12] = [
     "bailian",
     "zhipu",
     "minimax",
+    "tencent",
     "custom",
     "system",
     "local",
@@ -5742,6 +5774,8 @@ impl Preferences {
         next.voice_input.asr_app_key = self.voice_input.asr_app_key.clone();
         next.voice_input.asr_token = self.voice_input.asr_token.clone();
         next.voice_input.asr_tokens = self.voice_input.asr_tokens.clone();
+        next.voice_input.tencent_app_id = self.voice_input.tencent_app_id.clone();
+        next.voice_input.tencent_secret_id = self.voice_input.tencent_secret_id.clone();
         next.voice_input.asr_endpoint = self.voice_input.asr_endpoint.clone();
         next.voice_input.asr_model = self.voice_input.asr_model.clone();
         next.voice_input.asr_model_path = self.voice_input.asr_model_path.clone();
@@ -5788,7 +5822,7 @@ impl Preferences {
     }
 
     /// 偏好里的全部服务凭据（token、密钥、应用 id），按文档里的路径列出。恢复默认设置时原样保留的、导出诊断包时换成 [`REDACTED`] 的，都是这一份清单；`preferences/tests.rs` 用字段名兜底，新加的凭据字段不进清单测试就失败。
-    pub fn credential_slots(&mut self) -> [(&'static str, CredentialSlot<'_>); 18] {
+    pub fn credential_slots(&mut self) -> [(&'static str, CredentialSlot<'_>); 20] {
         [
             (
                 "voice_input.asr_app_key",
@@ -5801,6 +5835,14 @@ impl Preferences {
             (
                 "voice_input.asr_tokens",
                 CredentialSlot::Map(&mut self.voice_input.asr_tokens),
+            ),
+            (
+                "voice_input.tencent_app_id",
+                CredentialSlot::Text(&mut self.voice_input.tencent_app_id),
+            ),
+            (
+                "voice_input.tencent_secret_id",
+                CredentialSlot::Text(&mut self.voice_input.tencent_secret_id),
             ),
             (
                 "voice_input.polish_token",
@@ -6010,6 +6052,8 @@ impl Preferences {
             || !POLISH_PROVIDERS.contains(&self.voice_input.polish_provider.as_str())
             || !valid_model_path(&self.voice_input.asr_model_path)
             || !valid_model_mirror(&self.voice_input.asr_model_mirror)
+            || !valid_tencent_app_id(&self.voice_input.tencent_app_id, true)
+            || !valid_tencent_secret_id(&self.voice_input.tencent_secret_id, true)
         {
             return Err(PreferencesError::InvalidVoiceInput);
         }

@@ -37,6 +37,16 @@ public final class DoubaoStreamSessionSmoke {
         failedWriteWithoutServerReasonIsNetwork();
         fragmentedFinalIsReassembled();
         earlyFinalStopsTheMicrophone();
+        tencentWaitsForHandshakeBeforeAudio();
+        tencentErrorSendsNoAudio();
+        tencentSendsRawPcmAndTextEnd();
+        tencentRejectsFinalBeforeEndWithoutText();
+        tencentDisconnectDropsPartialText();
+        tencentTextFragmentsAreReassembled();
+        tencentCancelDropsPartialText();
+        tencentEndWriteFailureNeverSucceeds();
+        tencentTextMessageLimitMatchesRawOneMiB();
+        tencentEndpointAndErrorMappingAreBounded();
         System.out.println("DoubaoStreamSessionSmoke passed");
     }
 
@@ -284,6 +294,291 @@ public final class DoubaoStreamSessionSmoke {
         check(harness.microphone.stopped && harness.microphone.reads.get() < 1_000, "不再继续录音");
     }
 
+    /**
+     * 腾讯云在业务握手之前一帧音频都不发：握手迟迟不来时按超时结束，麦克风一次都不读。
+     */
+    private static void tencentWaitsForHandshakeBeforeAudio() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.limit = 100_000;
+        harness.handshakeTimeoutMillis = 150;
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        check(outcome.text() == null && outcome.failure() == HttpAsrRecognizer.Failure.TIMEOUT,
+            "握手超时按超时结束");
+        check(harness.microphone.reads.get() == 0, "握手前不读麦克风");
+        check(harness.connection.sends.isEmpty(), "握手前不发任何帧");
+    }
+
+    /** 升级之后第一帧是错误：不发音频，错误码按腾讯云的固定映射归类，不回显服务端文字。 */
+    private static void tencentErrorSendsNoAudio() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.limit = 100_000;
+        harness.server.push(text("ERR:4002"));
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        check(outcome.text() == null && outcome.failure() == HttpAsrRecognizer.Failure.SERVICE,
+            "认证失败归到服务配置");
+        check(harness.microphone.reads.get() == 0, "错误帧之前不读麦克风");
+        check(harness.connection.sends.isEmpty(), "错误帧之前不发音频");
+    }
+
+    /** 握手之后发裸 PCM，按 6400 字节一块、不加豆包帧头；结束时先发文本 end 再等 final。 */
+    private static void tencentSendsRawPcmAndTextEnd() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.limit = CHUNK * 4L;
+        harness.server.push(text("HANDSHAKE"));
+        harness.listener = (value, last) -> { };
+        harness.onRead = index -> {
+            if (index == 1) harness.stopped.set(true);
+        };
+        harness.connection.onTextEnd = () -> harness.server.push(text("FINAL"));
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        check("最终".equals(outcome.text()) && outcome.failure() == null, "收到合规 final 才算成功");
+        check(harness.connection.sends.size() >= 2, "至少一块 PCM 和结束帧");
+        for (int index = 0; index < harness.connection.sends.size() - 1; index++) {
+            DoubaoStreamSessionSmoke.Sent sent = harness.connection.sends.get(index);
+            check(sent.opcode() == WebSocketFrames.OPCODE_BINARY, "音频必须是二进制帧");
+            check(sent.payload().length == CHUNK, "按 6400 字节的块发送");
+            for (byte value : sent.payload()) check(value == 0x5a, "发送裸 PCM，不套豆包帧头");
+        }
+        Sent last = harness.connection.sends.get(harness.connection.sends.size() - 1);
+        check(last.opcode() == WebSocketFrames.OPCODE_TEXT, "最后发送文本帧");
+        check(TencentAsrCodec.END_FRAME.equals(new String(last.payload(), StandardCharsets.UTF_8)),
+            "最后发送腾讯云的 end 文本");
+        check(harness.microphone.stopped, "结束时放开麦克风");
+    }
+
+    /** 没有主动发 end 就收到 final（或服务端提前结束）：失败，不能把已有半句当最终结果。 */
+    private static void tencentRejectsFinalBeforeEndWithoutText() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.limit = 100_000;
+        harness.server.push(text("HANDSHAKE"));
+        AtomicBoolean finalCallback = new AtomicBoolean();
+        harness.listener = (value, last) -> {
+            if (last) finalCallback.set(true);
+        };
+        harness.onRead = index -> {
+            if (index == 1) harness.server.push(text("PARTIAL"));
+            if (index == 2) harness.server.push(text("FINAL"));
+        };
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        check(outcome.text() == null && outcome.failure() != null,
+            "没有 end 的 final 不能返回文字");
+        check(!finalCallback.get(), "提前 final 不触发最终回调");
+        check(harness.connection.sends.stream().noneMatch(sent ->
+            sent.opcode() == WebSocketFrames.OPCODE_TEXT), "没有主动发 end");
+    }
+
+    /** 识别到一半断线：腾讯云不像豆包那样保留 partial，结果必须是失败而不是半句文字。 */
+    private static void tencentDisconnectDropsPartialText() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.limit = 100_000;
+        harness.server.push(text("HANDSHAKE"));
+        harness.onRead = index -> {
+            if (index == 1) {
+                harness.server.push(text("PARTIAL"));
+                harness.server.eof();
+            }
+        };
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        check(outcome.text() == null && outcome.failure() == HttpAsrRecognizer.Failure.NETWORK,
+            "断线失败且不返回旧文字");
+    }
+
+    /** 文本消息分片后按起始帧类型拼接，严格 UTF-8 在字符中间切开也要还原；续帧不会和二进制混淆。 */
+    private static void tencentTextFragmentsAreReassembled() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.limit = 100_000;
+        harness.server.push(text("HANDSHAKE"));
+        AtomicReference<String> heard = new AtomicReference<>();
+        harness.listener = (value, last) -> {
+            if (!last) heard.set(value);
+        };
+        harness.onRead = index -> {
+            if (index == 1) {
+                byte[] whole = bytes("中文");
+                byte[] head = java.util.Arrays.copyOfRange(whole, 0, 4);
+                byte[] tail = java.util.Arrays.copyOfRange(whole, 4, whole.length);
+                harness.server.push(frame(WebSocketFrames.OPCODE_TEXT, head, false));
+                harness.server.push(frame(WebSocketFrames.OPCODE_CONTINUATION, tail, true));
+            }
+            if (index == 2) harness.stopped.set(true);
+        };
+        harness.connection.onTextEnd = () -> harness.server.push(text("FINAL"));
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        check("中文".equals(heard.get()), "文本分片拼回完整的 UTF-8 字符");
+        check("最终".equals(outcome.text()) && !outcome.text().isEmpty(), "分片后仍能正常结束并返回非空文字");
+        // 腾讯协议收到二进制数据帧是协议错误，不能当成文本续帧拼接。
+        Harness binary = Harness.tencent();
+        binary.limit = 100_000;
+        binary.server.push(text("HANDSHAKE"));
+        binary.onRead = index -> {
+            if (index == 1) binary.server.push(binary("不是文本"));
+        };
+        check(binary.run().failure() == HttpAsrRecognizer.Failure.SERVICE, "腾讯协议拒绝二进制数据帧");
+    }
+
+    /** 取消会打断等待、读和写，腾讯云同样不返回已经显示的半句。 */
+    private static void tencentCancelDropsPartialText() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.limit = 100_000;
+        harness.server.push(text("HANDSHAKE"));
+        harness.onRead = index -> {
+            if (index == 1) {
+                harness.server.push(text("PARTIAL"));
+            }
+            if (index == 2) {
+                harness.cancelled.set(true);
+                harness.stopped.set(true);
+                harness.connection.abort();
+            }
+        };
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        check(outcome.text() == null && outcome.failure() == HttpAsrRecognizer.Failure.CANCELLED,
+            "取消不返回 partial");
+    }
+
+    /**
+     * 结束帧的 socket 写失败、但服务端已经回了 final：读线程必须等写入结果，不能把这次会话
+     * 交成成功，也不能把已经显示的 partial 当最终文字。
+     */
+    private static void tencentEndWriteFailureNeverSucceeds() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.limit = 100_000;
+        harness.server.push(text("HANDSHAKE"));
+        AtomicBoolean finalCallback = new AtomicBoolean();
+        harness.listener = (value, last) -> {
+            if (last) finalCallback.set(true);
+        };
+        harness.onRead = index -> {
+            if (index == 1) harness.stopped.set(true);
+        };
+        harness.connection.failEndWritesAfterFinal = true;
+        harness.connection.onTextEnd = () -> harness.server.push(text("FINAL"));
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        check(outcome.text() == null && outcome.failure() == HttpAsrRecognizer.Failure.NETWORK,
+            "end 写失败不能交成功");
+        check(!finalCallback.get(), "写失败时不触发最终回调");
+    }
+
+    /**
+     * 腾讯云文本消息的原始上限是 1 MiB：分片恰好 1 MiB 仍交给解码器，多 1 字节在 append 前就被拒绝；
+     * 豆包的 8 MiB 分片重组上限不受影响。
+     */
+    private static void tencentTextMessageLimitMatchesRawOneMiB() throws Exception {
+        Harness exact = Harness.tencent();
+        exact.limit = 100_000;
+        AtomicInteger exactDecodes = new AtomicInteger();
+        exact.codec = new DoubaoStreamSession.Codec() {
+            @Override public byte[] audioFrame(int sequence, byte[] pcm, int length, boolean last) {
+                return java.util.Arrays.copyOf(pcm, length);
+            }
+
+            @Override public DoubaoStreamSession.Update decode(byte[] payload) {
+                return null;
+            }
+
+            @Override public DoubaoStreamSession.Update decodeText(String text) {
+                exactDecodes.incrementAndGet();
+                if (text.equals("HANDSHAKE")) {
+                    return new DoubaoStreamSession.Update("", false, null, true);
+                }
+                if (text.equals("FINAL")) return new DoubaoStreamSession.Update("最终", true);
+                if (text.length() == TencentAsrCodec.MAX_MESSAGE_BYTES) {
+                    exact.stopped.set(true);
+                    return new DoubaoStreamSession.Update("边界", false);
+                }
+                return null;
+            }
+
+            @Override public byte[] endFrame() {
+                return bytes(TencentAsrCodec.END_FRAME);
+            }
+        };
+        exact.server.push(text("HANDSHAKE"));
+        byte[] boundary = new byte[TencentAsrCodec.MAX_MESSAGE_BYTES];
+        java.util.Arrays.fill(boundary, (byte) 'a');
+        int half = boundary.length / 2;
+        exact.server.push(frame(WebSocketFrames.OPCODE_TEXT,
+            java.util.Arrays.copyOfRange(boundary, 0, half), false));
+        exact.server.push(frame(WebSocketFrames.OPCODE_CONTINUATION,
+            java.util.Arrays.copyOfRange(boundary, half, boundary.length), true));
+        exact.connection.onTextEnd = () -> exact.server.push(text("FINAL"));
+        DoubaoStreamSession.Outcome accepted = exact.run();
+        check(accepted.failure() == null && "最终".equals(accepted.text()),
+            "恰好 1 MiB 的腾讯云文本消息仍要能解码");
+        check(exactDecodes.get() >= 3, "握手、边界消息和最终结果都交给解码器");
+
+        Harness overflow = Harness.tencent();
+        overflow.limit = 100_000;
+        AtomicInteger overflowDecodes = new AtomicInteger();
+        overflow.codec = new DoubaoStreamSession.Codec() {
+            @Override public byte[] audioFrame(int sequence, byte[] pcm, int length, boolean last) {
+                return java.util.Arrays.copyOf(pcm, length);
+            }
+
+            @Override public DoubaoStreamSession.Update decode(byte[] payload) {
+                return null;
+            }
+
+            @Override public DoubaoStreamSession.Update decodeText(String text) {
+                overflowDecodes.incrementAndGet();
+                return text.equals("HANDSHAKE")
+                    ? new DoubaoStreamSession.Update("", false, null, true) : null;
+            }
+        };
+        overflow.server.push(text("HANDSHAKE"));
+        byte[] oversized = new byte[TencentAsrCodec.MAX_MESSAGE_BYTES];
+        java.util.Arrays.fill(oversized, (byte) 'b');
+        overflow.server.push(frame(WebSocketFrames.OPCODE_TEXT, oversized, false));
+        overflow.server.push(frame(WebSocketFrames.OPCODE_CONTINUATION, new byte[] {'x'}, true));
+        DoubaoStreamSession.Outcome rejected = overflow.run();
+        check(rejected.failure() == HttpAsrRecognizer.Failure.SERVICE,
+            "腾讯云文本消息超过 1 MiB 必须按协议错误结束");
+        check(overflowDecodes.get() == 1, "超限消息不能进入解码器");
+
+        Harness doubao = new Harness();
+        doubao.limit = 100_000;
+        byte[] large = new byte[TencentAsrCodec.MAX_MESSAGE_BYTES + 1];
+        java.util.Arrays.fill(large, 0, large.length - 2, (byte) 'd');
+        large[large.length - 2] = '|';
+        large[large.length - 1] = '0';
+        int largeHalf = large.length / 2;
+        doubao.server.push(frame(WebSocketFrames.OPCODE_BINARY,
+            java.util.Arrays.copyOfRange(large, 0, largeHalf), false));
+        doubao.server.push(frame(WebSocketFrames.OPCODE_CONTINUATION,
+            java.util.Arrays.copyOfRange(large, largeHalf, large.length), true));
+        doubao.onRead = index -> {
+            if (index == 2) doubao.stopped.set(true);
+        };
+        AtomicReference<String> heard = new AtomicReference<>();
+        doubao.listener = (value, last) -> {
+            if (!last) heard.set(value);
+        };
+        doubao.connection.onLastAudio = () -> doubao.server.push(binary("完成|1"));
+        DoubaoStreamSession.Outcome doubaoOutcome = doubao.run();
+        check("完成".equals(doubaoOutcome.text()), "豆包仍接受超过 1 MiB 的分片消息");
+        check(heard.get() != null && heard.get().length() == large.length - 2,
+            "豆包分片上限仍是原来的 8 MiB");
+    }
+
+    /** 只接受官方签名地址和空请求头；常见错误码映射到既有失败类别，不新增用户文案。 */
+    private static void tencentEndpointAndErrorMappingAreBounded() {
+        String endpoint = "wss://asr.cloud.tencent.com/asr/v2/1259220000?signature=synthetic";
+        check(TencentAsrCodec.usable("tencent", "tencent_websocket", endpoint, new String[0]),
+            "官方签名 WSS 和空请求头可用");
+        check(!TencentAsrCodec.usable("doubao", "tencent_websocket", endpoint, new String[0]),
+            "服务名必须是腾讯云");
+        check(!TencentAsrCodec.usable("tencent", "tencent_websocket",
+                endpoint.replace("asr.cloud.tencent.com", "example.invalid"), new String[0]),
+            "非官方地址不可用");
+        check(!TencentAsrCodec.usable("tencent", "tencent_websocket", endpoint,
+                new String[] {"x-api-key", "secret"}), "腾讯云不接受额外请求头");
+        check(VoiceFailurePolicy.tencentError(4000L) == HttpAsrRecognizer.Failure.LIMIT
+                && VoiceFailurePolicy.tencentError(4006L) == HttpAsrRecognizer.Failure.BUSY
+                && VoiceFailurePolicy.tencentError(5001L) == HttpAsrRecognizer.Failure.BUSY
+                && VoiceFailurePolicy.tencentError(4002L) == HttpAsrRecognizer.Failure.SERVICE,
+            "腾讯云常见错误码映射到现有类别");
+    }
+
     /** 一次会话的假环境：服务端回包流、连接、麦克风和帧编解码。 */
     private static final class Harness {
         final ServerStream server = new ServerStream();
@@ -293,13 +588,24 @@ public final class DoubaoStreamSessionSmoke {
         final AtomicBoolean cancelled = new AtomicBoolean();
         volatile IntConsumer onRead = index -> { };
         DoubaoStreamSession.Listener listener;
+        DoubaoStreamSession.Codec codec = CODEC;
         long limit = 100_000;
         long finalTimeoutMillis = 5_000;
+        boolean textProtocol;
+        long handshakeTimeoutMillis = 5_000;
+
+        static Harness tencent() {
+            Harness harness = new Harness();
+            harness.textProtocol = true;
+            harness.codec = TENCENT_CODEC;
+            return harness;
+        }
 
         DoubaoStreamSession.Outcome run() throws InterruptedException {
             microphone.harness = this;
-            DoubaoStreamSession session = new DoubaoStreamSession(server, connection, microphone, CODEC,
-                listener, stopped, cancelled, limit, CHUNK, finalTimeoutMillis);
+            DoubaoStreamSession session = new DoubaoStreamSession(server, connection, microphone, codec,
+                listener, stopped, cancelled, limit, CHUNK, finalTimeoutMillis, textProtocol,
+                handshakeTimeoutMillis);
             AtomicReference<DoubaoStreamSession.Outcome> result = new AtomicReference<>();
             Thread runner = new Thread(() -> result.set(session.run()), "smoke-doubao-session");
             runner.setDaemon(true);
@@ -313,8 +619,9 @@ public final class DoubaoStreamSessionSmoke {
         /** 跑一次会话，返回 run() 抛出的异常；没有抛出时失败。 */
         Throwable runExpectingThrow() throws InterruptedException {
             microphone.harness = this;
-            DoubaoStreamSession session = new DoubaoStreamSession(server, connection, microphone, CODEC,
-                listener, stopped, cancelled, limit, CHUNK, finalTimeoutMillis);
+            DoubaoStreamSession session = new DoubaoStreamSession(server, connection, microphone, codec,
+                listener, stopped, cancelled, limit, CHUNK, finalTimeoutMillis, textProtocol,
+                handshakeTimeoutMillis);
             AtomicReference<Throwable> thrown = new AtomicReference<>();
             Thread runner = new Thread(() -> {
                 try {
@@ -351,6 +658,41 @@ public final class DoubaoStreamSessionSmoke {
         }
     };
 
+    /**
+     * 腾讯云的假解码器：握手、错误码、中间结果和最终结果都用固定合成消息；
+     * 不经过 Android、org.json 或 JNI，专门驱动会话的收发时序。
+     */
+    private static final DoubaoStreamSession.Codec TENCENT_CODEC = new DoubaoStreamSession.Codec() {
+        @Override public byte[] audioFrame(int sequence, byte[] pcm, int length, boolean last) {
+            return java.util.Arrays.copyOf(pcm, length);
+        }
+
+        @Override public DoubaoStreamSession.Update decode(byte[] payload) {
+            return null;
+        }
+
+        @Override public DoubaoStreamSession.Update decodeText(String text) {
+            if (text.equals("HANDSHAKE")) {
+                return new DoubaoStreamSession.Update("", false, null, true);
+            }
+            if (text.equals("PARTIAL")) return new DoubaoStreamSession.Update("一半", false);
+            if (text.equals("中文")) return new DoubaoStreamSession.Update("中文", false);
+            if (text.equals("FINAL")) return new DoubaoStreamSession.Update("最终", true);
+            if (text.startsWith("ERR:")) {
+                return DoubaoStreamSession.Update.failed(
+                    VoiceFailurePolicy.tencentError(Long.valueOf(text.substring(4))));
+            }
+            return null;
+        }
+
+        @Override public byte[] endFrame() {
+            return bytes(TencentAsrCodec.END_FRAME);
+        }
+    };
+
+    /** 一次实际写出的帧，供腾讯云测试核对裸 PCM 与结束文本。 */
+    record Sent(int opcode, byte[] payload) {}
+
     private static final class FakeMicrophone implements DoubaoStreamSession.Microphone {
         final AtomicInteger reads = new AtomicInteger();
         volatile boolean stopped;
@@ -359,6 +701,8 @@ public final class DoubaoStreamSessionSmoke {
         @Override public int read(byte[] buffer, int length) {
             int index = reads.incrementAndGet();
             harness.onRead.accept(index);
+            // 固定填充值让腾讯云的测试能确认发出去的是裸 PCM，而不是豆包的帧头。
+            java.util.Arrays.fill(buffer, 0, length, (byte) 0x5a);
             // 真麦克风每块要等约 100 ms 才读满；这里稍等一下，免得空转的采集循环把读线程挤得来不及收尾。
             try {
                 Thread.sleep(2);
@@ -378,8 +722,12 @@ public final class DoubaoStreamSessionSmoke {
         final AtomicInteger lastAudioFrames = new AtomicInteger();
         final CountDownLatch pong = new CountDownLatch(1);
         final AtomicReference<String> pongPayload = new AtomicReference<>();
+        final List<Sent> sends = new CopyOnWriteArrayList<>();
         volatile Runnable onLastAudio = () -> { };
+        volatile Runnable onTextEnd = () -> { };
         volatile boolean failWrites;
+        /** 模拟服务端已收到 end 并回了 final、但本地写端仍报错的竞态。 */
+        volatile boolean failEndWritesAfterFinal;
         private volatile boolean aborted;
 
         FakeConnection(ServerStream server) {
@@ -388,9 +736,16 @@ public final class DoubaoStreamSessionSmoke {
 
         @Override public synchronized void send(int opcode, byte[] payload) throws IOException {
             if (aborted || failWrites) throw new IOException("synthetic closed connection");
+            sends.add(new Sent(opcode, payload.clone()));
             if (opcode == WebSocketFrames.OPCODE_PONG) {
                 pongPayload.set(new String(payload, StandardCharsets.UTF_8));
                 pong.countDown();
+                return;
+            }
+            if (opcode == WebSocketFrames.OPCODE_TEXT
+                    && TencentAsrCodec.END_FRAME.equals(new String(payload, StandardCharsets.UTF_8))) {
+                onTextEnd.run();
+                if (failEndWritesAfterFinal) throw new IOException("synthetic end write failure");
                 return;
             }
             if (opcode == WebSocketFrames.OPCODE_BINARY && payload.length == 2 && payload[1] == 1) {
@@ -465,12 +820,29 @@ public final class DoubaoStreamSessionSmoke {
         return frame(WebSocketFrames.OPCODE_BINARY, bytes(value), true);
     }
 
-    /** 服务端帧不加掩码；载荷都小于 126 字节。 */
+    private static byte[] text(String value) {
+        return frame(WebSocketFrames.OPCODE_TEXT, bytes(value), true);
+    }
+
+    /** 服务端帧不加掩码；支持 7 位、16 位和 64 位的载荷长度。 */
     private static byte[] frame(int opcode, byte[] payload, boolean fin) {
-        byte[] frame = new byte[2 + payload.length];
+        int offset = payload.length < 126 ? 2 : payload.length <= 0xffff ? 4 : 10;
+        byte[] frame = new byte[offset + payload.length];
         frame[0] = (byte) ((fin ? 0x80 : 0) | opcode);
-        frame[1] = (byte) payload.length;
-        System.arraycopy(payload, 0, frame, 2, payload.length);
+        if (payload.length < 126) {
+            frame[1] = (byte) payload.length;
+        } else if (payload.length <= 0xffff) {
+            frame[1] = (byte) 126;
+            frame[2] = (byte) (payload.length >>> 8 & 0xff);
+            frame[3] = (byte) (payload.length & 0xff);
+        } else {
+            frame[1] = (byte) 127;
+            long length = payload.length;
+            for (int index = 0; index < 8; index++) {
+                frame[2 + index] = (byte) (length >>> (7 - index) * 8 & 0xff);
+            }
+        }
+        System.arraycopy(payload, 0, frame, offset, payload.length);
         return frame;
     }
 

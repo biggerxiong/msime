@@ -4,6 +4,7 @@ import base64
 import gzip
 import hashlib
 import json
+import select
 import socketserver
 import struct
 import subprocess
@@ -34,11 +35,12 @@ class Handler(BaseHTTPRequestHandler):
             raise EOFError()
         return data
 
-    def receive(self):
+    def frame(self):
         first, second = self.exact(2)
-        if first & 15 == 8:
-            raise EOFError()
-        assert first == 0x82 and second & 128
+        opcode = first & 15
+        if opcode == 8:
+            raise EOFError
+        assert first & 0x80 and second & 128
         size = second & 127
         if size == 126:
             size = struct.unpack(">H", self.exact(2))[0]
@@ -47,13 +49,18 @@ class Handler(BaseHTTPRequestHandler):
         assert size < 65536
         mask = self.exact(4)
         payload = bytes(value ^ mask[i % 4] for i, value in enumerate(self.exact(size)))
+        return opcode, payload
+
+    def receive(self):
+        opcode, payload = self.frame()
+        assert opcode == 2
         assert payload[0] == 0x11 and payload[2:4] == b"\x11\0"
         sequence, length = struct.unpack(">iI", payload[4:12])
         assert length == len(payload) - 12
         return payload[1], sequence, gzip.decompress(payload[12:])
 
-    def send(self, payload):
-        header = b"\x82"
+    def send(self, payload, opcode=2):
+        header = bytes([0x80 | opcode])
         if len(payload) < 126:
             header += bytes([len(payload)])
         elif len(payload) < 65536:
@@ -62,6 +69,71 @@ class Handler(BaseHTTPRequestHandler):
             header += b"\x7f" + struct.pack(">Q", len(payload))
         self.wfile.write(header + payload)
         self.wfile.flush()
+
+    def upgrade(self):
+        accept = base64.b64encode(hashlib.sha1((self.headers["Sec-WebSocket-Key"] +
+            "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
+        self.connection.settimeout(40)
+
+    def tencent_binary(self):
+        opcode, payload = self.frame()
+        assert opcode == 2
+        return payload
+
+    def tencent_text(self):
+        opcode, payload = self.frame()
+        assert opcode == 1
+        return payload.decode()
+
+    def tencent_transcript(self, text, final=False):
+        message = {"code": 0, "result": {"index": 0, "slice_type": 2 if final else 1,
+                                          "voice_text_str": text}}
+        if final:
+            message["final"] = 1
+        self.send(json.dumps(message).encode(), 1)
+
+    def tencent(self):
+        self.upgrade()
+        self.connection.settimeout(8)
+        # 客户端必须先等业务握手。给它半秒观察窗口：这期间不应有任何二进制或文本帧。
+        readable, _, _ = select.select([self.connection], [], [], 0.5)
+        assert not readable, "PCM before handshake"
+        if self.path == "/tencent-premature-handshake":
+            # 第一帧就是结果帧而不是业务握手，客户端必须在发送 PCM 前拒绝。
+            self.tencent_transcript("synthetic early handshake")
+            return
+        self.send(b'{"code":0,"message":"success"}', 1)
+        assert self.tencent_binary() == b"\xff\x1f" * 3200
+        if self.path == "/tencent-premature-final":
+            self.tencent_transcript("synthetic premature final", True)
+            return
+        if self.path == "/tencent-cancel":
+            self.tencent_transcript("synthetic partial")
+            try:
+                while self.connection.recv(4096):
+                    pass
+            except (ConnectionError, OSError):
+                pass
+            return
+        self.tencent_transcript("synthetic partial")
+        assert self.tencent_binary() == b"\xff\x1f" * 19
+        assert json.loads(self.tencent_text()) == {"type": "end"}
+        if self.path == "/tencent-timeout":
+            # 收到 end 后不回 final；客户端自己的结束超时必须报错，而不是提交 partial。
+            try:
+                while self.connection.recv(4096):
+                    pass
+            except (ConnectionError, OSError):
+                pass
+            return
+        if self.path == "/tencent-end-close":
+            return
+        self.tencent_transcript("synthetic final", True)
 
     def transcript(self, text, final=False):
         body = gzip.compress(json.dumps({"result": {"text": text}}).encode())
@@ -72,6 +144,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             counts[self.path] = counts.get(self.path, 0) + 1
             assert self.path != "/leaked"
+            if self.path == "/tencent" or self.path.startswith("/tencent-"):
+                self.tencent()
+                return
             if self.path == "/redirect":
                 self.send_response(302)
                 self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/leaked")
@@ -90,14 +165,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             assert self.headers["X-Api-Resource-Id"] == expected_resource
             assert len(self.headers["X-Api-Request-Id"]) == 36
-            accept = base64.b64encode(hashlib.sha1((self.headers["Sec-WebSocket-Key"] +
-                "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
-            self.send_response(101)
-            self.send_header("Upgrade", "websocket")
-            self.send_header("Connection", "Upgrade")
-            self.send_header("Sec-WebSocket-Accept", accept)
-            self.end_headers()
-            self.connection.settimeout(40)
+            self.upgrade()
             kind, sequence, raw = self.receive()
             assert kind == 0x11 and sequence == 1
             request = json.loads(raw)["request"]
@@ -160,7 +228,9 @@ try:
     assert returncode == 0 and not errors
     assert all(counts.get(path) == 1 for path in
                ("/api", "/legacy", "/unset", "/masked-app", "/trimmed", "/trimmed-legacy",
-                "/malformed", "/server-error", "/oversized", "/redirect", "/cancel", "/drop", "/silent", "/long"))
+                "/malformed", "/server-error", "/oversized", "/redirect", "/cancel", "/drop", "/silent", "/long",
+                "/tencent", "/tencent-premature-handshake", "/tencent-premature-final",
+                "/tencent-timeout", "/tencent-cancel", "/tencent-end-close"))
     assert "/leaked" not in counts
 finally:
     server.shutdown()

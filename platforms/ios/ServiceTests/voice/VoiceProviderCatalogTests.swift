@@ -115,6 +115,14 @@ final class VoiceProviderCatalogTests: XCTestCase {
     XCTAssertNil(VoiceProviderPreset.doubao.documentation)
   }
 
+  func testTencentPresetIsPinnedToTheOfficialEndpointAndDefaultModel() {
+    XCTAssertEqual(VoiceProviderPreset.tencent.endpoint, "wss://asr.cloud.tencent.com/asr/v2")
+    XCTAssertEqual(VoiceProviderPreset.tencent.models.first, "Hy-ASR-3.0-preview")
+    XCTAssertTrue(VoiceProviderPreset.tencent.models.contains("16k_zh_en"))
+    XCTAssertTrue(VoiceProviderPreset.tencent.models.contains("16k_zh"))
+    XCTAssertFalse(VoiceProviderPreset.tencent.isOnDevice)
+  }
+
   func testSharedCatalogReadsTheRealCABIAndRetainsItsSnapshot() throws {
     let catalog = try XCTUnwrap(VoiceProviderCatalog.shared)
     XCTAssertFalse(try XCTUnwrap(catalog.asrProvider(id: "doubao")).endpoint.isEmpty)

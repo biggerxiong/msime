@@ -21,6 +21,8 @@ pub struct VoiceRequestHeader {
 
 /// 豆包的流式 WebSocket 协议。
 pub const ASR_REQUEST_DOUBAO_WEBSOCKET: &str = "doubao_websocket";
+/// 腾讯云混元流式识别的 WebSocket 协议：查询串签名后直接连 `wss`，帧内是 JSON 文本。
+pub const ASR_REQUEST_TENCENT_WEBSOCKET: &str = "tencent_websocket";
 /// OpenAI 兼容的 `/audio/transcriptions`：multipart 上传 `model`、`language` 和 `file`（16 kHz 单声道 16 位 WAV），回答里取 `text`。
 pub const ASR_REQUEST_MULTIPART: &str = "multipart";
 /// Chat Completions 带音频输入（阿里云百炼的 qwen3-asr-flash）：JSON 请求体，唯一一条 user 消息的 content 是 `{"type":"input_audio","input_audio":{"data":"data:audio/wav;base64,..."}}`，回答里取 `choices[0].message.content`。
@@ -35,6 +37,7 @@ pub const CHAT_AUDIO_MAX_WAV_BYTES: usize = 7_000_000;
 pub fn asr_request_format(provider: &str) -> Option<&'static str> {
     match provider {
         "doubao" => Some(ASR_REQUEST_DOUBAO_WEBSOCKET),
+        "tencent" => Some(ASR_REQUEST_TENCENT_WEBSOCKET),
         "openai" | "siliconflow" | "groq" | "everyapi" | "mistral" | "zhipu" | "minimax"
         | "custom" => Some(ASR_REQUEST_MULTIPART),
         "bailian" => Some(ASR_REQUEST_CHAT_AUDIO),
@@ -61,7 +64,7 @@ pub fn chat_audio_request_body(model: &str, wav: &[u8]) -> serde_json::Value {
 }
 
 /// The transcription provider a mobile host should use, resolved from the settings document.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct MobileVoiceProviderConfiguration {
     pub provider: String,
     /// 请求格式，[`asr_request_format`] 的取值之一。
@@ -76,6 +79,26 @@ pub struct MobileVoiceProviderConfiguration {
     pub boosting_table_id: String,
     /// The installed on-device model directory for provider `local`; empty for every network provider, which carry an endpoint and token instead.
     pub model_path: String,
+}
+
+// 手写 `Debug`：签名地址里带 `SecretID` 和 `signature`，请求头和令牌也是凭据，不能进日志。
+impl std::fmt::Debug for MobileVoiceProviderConfiguration {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MobileVoiceProviderConfiguration")
+            .field("provider", &self.provider)
+            .field("request_format", &self.request_format)
+            .field("endpoint", &"<redacted>")
+            .field("model", &self.model)
+            .field("token", &"<redacted>")
+            .field("header_count", &self.headers.len())
+            .field("enable_itn", &self.enable_itn)
+            .field("enable_punctuation", &self.enable_punctuation)
+            .field("enable_ddc", &self.enable_ddc)
+            .field("boosting_table_id", &"<redacted>")
+            .field("model_path", &"<redacted>")
+            .finish()
+    }
 }
 
 /// 按服务配置解析的可选转写润色；未启用时返回 `None`，不视为错误。
@@ -107,9 +130,13 @@ pub fn bounded_voice_fields(endpoint: &str, model: &str, token: &str) -> bool {
 }
 
 /// 设置页保存凭据前的共享预检。空白值表示删除凭据，因此允许；非空值必须是单行、有界文本。
-/// 豆包凭据会进入 WebSocket 握手头，必须保持 ASCII，其他服务允许 Unicode。
+/// 豆包凭据会进入 WebSocket 握手头，必须保持 ASCII；腾讯的 SecretKey 参与 HMAC 签名，按同一套
+/// 签名校验；其他服务允许 Unicode。
 pub fn valid_voice_credential(provider: &str, value: &str) -> bool {
     let value = value.trim();
+    if provider == "tencent" && !value.is_empty() {
+        return super::tencent_asr::valid_secret_key(value);
+    }
     value.is_empty()
         || (crate::text::is_bounded_text(value, 16 * 1024)
             && (provider != "doubao" || value.is_ascii()))
@@ -150,6 +177,10 @@ pub fn mobile_voice_provider_status(
     }
     if resolved {
         return None;
+    }
+    // 腾讯云不会退到系统识别，缺三项凭据时也不能说「暂用系统识别」。
+    if provider == "tencent" {
+        return Some("腾讯云混元配置不完整，请填写 AppID、SecretID 和 SecretKey");
     }
     Some(if provider == "doubao" {
         if platform_available {
@@ -370,6 +401,11 @@ pub fn mobile_voice_provider_configuration(
     if voice.asr_provider == "local" {
         return local_provider_configuration(preferences);
     }
+    // 腾讯云只消费自己的字段：切换服务留下的旧 `asr_endpoint` 和豆包热词都不参与，
+    // 签名地址在每次调用时重新生成，宿主必须在每次开始识别前现取，不能缓存。
+    if voice.asr_provider == "tencent" {
+        return tencent_provider_configuration(preferences);
+    }
     let (default_endpoint, default_model) = asr_provider_defaults(&voice.asr_provider)?;
     let request_format = asr_request_format(&voice.asr_provider)?;
     let fields = resolve_voice_fields(
@@ -427,6 +463,59 @@ pub fn mobile_voice_provider_configuration(
     })
 }
 
+/// 腾讯云识别配置：地址固定为官方签名地址，只读腾讯自己的凭据与开关。
+///
+/// 每次调用都生成新的五分钟签名，调用者不得缓存；`token` 只留在共享层用于签名，返回给宿主的
+/// 令牌为空，与豆包一样不把裸 `SecretKey` 交出去。
+fn tencent_provider_configuration(
+    preferences: &Preferences,
+) -> Option<MobileVoiceProviderConfiguration> {
+    let voice = &preferences.voice_input;
+    let app_id = voice.tencent_app_id.trim();
+    let secret_id = voice.tencent_secret_id.trim();
+    let model = match voice.asr_model.trim() {
+        "" => super::tencent_asr::DEFAULT_MODEL,
+        value => value,
+    };
+    let token = match voice.asr_token.trim() {
+        "" => voice
+            .asr_tokens
+            .get("tencent")
+            .map(String::as_str)
+            .unwrap_or("")
+            .trim(),
+        value => value,
+    };
+    if super::tencent_asr::configuration_issue(app_id, secret_id, token, model).is_some()
+        || !bounded_voice_fields(super::tencent_asr::DEFAULT_ENDPOINT, model, token)
+    {
+        return None;
+    }
+    let endpoint = super::tencent_asr::signed_websocket_url_now(
+        super::tencent_asr::DEFAULT_ENDPOINT,
+        app_id,
+        secret_id,
+        token,
+        model,
+        voice.doubao_enable_itn,
+        voice.doubao_enable_punc,
+    )?;
+    Some(MobileVoiceProviderConfiguration {
+        provider: "tencent".into(),
+        request_format: ASR_REQUEST_TENCENT_WEBSOCKET.into(),
+        endpoint,
+        model: model.to_owned(),
+        token: String::new(),
+        headers: Vec::new(),
+        enable_itn: voice.doubao_enable_itn,
+        enable_punctuation: voice.doubao_enable_punc,
+        // 腾讯云没有豆包的 DDC 选项，不把豆包的开关带进腾讯配置。
+        enable_ddc: false,
+        boosting_table_id: String::new(),
+        model_path: String::new(),
+    })
+}
+
 /// 设置页「测试」的配置，交给 `credential::test_service`：服务、接口、模型和密钥按键盘同样的规则从偏好解析（空的接口和模型补该服务的默认值，空的密钥取该服务的分槽），所以测的就是键盘会用的那一份。`service` 是 `voice.asr` 或 `voice.polish`；系统识别、本地识别、不认识的服务或其他 `service` 为 `None`。不检查完整性：缺密钥、地址不对由测试本身离线回答。
 pub fn credential_test_config(
     preferences: &Preferences,
@@ -435,6 +524,31 @@ pub fn credential_test_config(
     let voice = &preferences.voice_input;
     match service {
         "voice.asr" => {
+            if voice.asr_provider == "tencent" {
+                let model = match voice.asr_model.trim() {
+                    "" => super::tencent_asr::DEFAULT_MODEL,
+                    value => value,
+                };
+                let token = match voice.asr_token.trim() {
+                    "" => voice
+                        .asr_tokens
+                        .get("tencent")
+                        .map(String::as_str)
+                        .unwrap_or("")
+                        .trim(),
+                    value => value,
+                };
+                return Some(serde_json::json!({
+                    "provider": "tencent",
+                    "endpoint": super::tencent_asr::DEFAULT_ENDPOINT,
+                    "model": model,
+                    "token": token,
+                    "app_id": voice.tencent_app_id.trim(),
+                    "secret_id": voice.tencent_secret_id.trim(),
+                    "enable_itn": voice.doubao_enable_itn,
+                    "enable_punc": voice.doubao_enable_punc,
+                }));
+            }
             let defaults = asr_provider_defaults(&voice.asr_provider)?;
             let fields = resolve_voice_fields(
                 &voice.asr_provider,
@@ -618,6 +732,14 @@ mod tests {
         ));
         assert!(valid_voice_credential("doubao", "ascii-key"));
         assert!(!valid_voice_credential("doubao", "密钥"));
+        // 腾讯的 SecretKey 走与签名相同的预检：单行 ASCII、有界、拒绝掩码占位，空白表示删除。
+        assert!(valid_voice_credential("tencent", ""));
+        assert!(valid_voice_credential("tencent", "  "));
+        assert!(valid_voice_credential("tencent", "ascii-key"));
+        assert!(!valid_voice_credential("tencent", "密钥"));
+        assert!(!valid_voice_credential("tencent", "***"));
+        assert!(!valid_voice_credential("tencent", "key\nvalue"));
+        assert!(!valid_voice_credential("tencent", &"x".repeat(8193)));
     }
 
     #[test]
@@ -681,8 +803,102 @@ mod tests {
             asr_request_format("doubao"),
             Some(ASR_REQUEST_DOUBAO_WEBSOCKET)
         );
+        assert_eq!(
+            asr_request_format("tencent"),
+            Some(ASR_REQUEST_TENCENT_WEBSOCKET)
+        );
         assert_eq!(asr_request_format("system"), None);
         assert_eq!(asr_request_format("whisper"), None);
+    }
+
+    #[test]
+    fn tencent_resolves_a_signed_websocket_url_without_the_secret_key() {
+        let mut preferences = Preferences::default();
+        preferences.voice_input.asr_provider = "tencent".into();
+        // 切换服务会留下别的服务的地址；腾讯只用自己的固定基地址，旧地址不能成为发流目的地。
+        preferences.voice_input.asr_endpoint = "wss://fixture.invalid/stale".into();
+        preferences.voice_input.asr_model.clear();
+        preferences.voice_input.doubao_boosting_table_id = "stale-boosting-table".into();
+        preferences.voice_input.doubao_enable_ddc = true;
+        preferences.voice_input.tencent_app_id = "1259220000".into();
+        preferences.voice_input.tencent_secret_id = "AKIDsyntheticSecretId".into();
+        preferences.voice_input.asr_token = "syntheticSecretKey".into();
+        let configuration = mobile_voice_provider_configuration(&preferences).unwrap();
+        assert_eq!(configuration.provider, "tencent");
+        assert_eq!(configuration.request_format, ASR_REQUEST_TENCENT_WEBSOCKET);
+        assert_eq!(configuration.model, "Hy-ASR-3.0-preview");
+        assert!(
+            configuration
+                .endpoint
+                .starts_with("wss://asr.cloud.tencent.com/asr/v2/1259220000?"),
+            "{}",
+            configuration.endpoint
+        );
+        assert!(configuration.endpoint.contains("&signature="));
+        // 与豆包一样，签名地址之外的裸 `SecretKey` 不交给宿主。
+        assert!(configuration.token.is_empty());
+        assert!(configuration.headers.is_empty());
+        assert!(configuration.boosting_table_id.is_empty());
+        assert!(!configuration.enable_ddc);
+        // `Debug` 不能带出签名地址里的 SecretID、AppID 或裸 SecretKey。
+        let debug = format!("{configuration:?}");
+        assert!(!debug.contains("syntheticSecretKey"));
+        assert!(!debug.contains("1259220000"));
+        assert!(!debug.contains("AKIDsyntheticSecretId"));
+        assert!(!debug.contains("signature="));
+        assert!(debug.contains("redacted"));
+
+        // 同一把密钥从分槽取，结果一样。
+        preferences.voice_input.asr_token.clear();
+        preferences
+            .voice_input
+            .asr_tokens
+            .insert("tencent".into(), "syntheticSecretKey".into());
+        assert!(mobile_voice_provider_configuration(&preferences).is_some());
+
+        // 缺 `AppID`、`SecretID` 或承载 `SecretKey` 的字段时不能生成签名地址。
+        preferences.voice_input.tencent_app_id.clear();
+        assert!(mobile_voice_provider_configuration(&preferences).is_none());
+        preferences.voice_input.tencent_app_id = "1259220000".into();
+        preferences.voice_input.tencent_secret_id.clear();
+        assert!(mobile_voice_provider_configuration(&preferences).is_none());
+        preferences.voice_input.tencent_secret_id = "AKIDsyntheticSecretId".into();
+        preferences.voice_input.asr_tokens.clear();
+        assert!(mobile_voice_provider_configuration(&preferences).is_none());
+        preferences
+            .voice_input
+            .asr_tokens
+            .insert("tencent".into(), "syntheticSecretKey".into());
+        // 模型语法不合法时不能生成签名地址；空模型则回退默认值。
+        preferences.voice_input.asr_model = "bad model".into();
+        assert!(mobile_voice_provider_configuration(&preferences).is_none());
+        preferences.voice_input.asr_model.clear();
+        assert!(mobile_voice_provider_configuration(&preferences).is_some());
+    }
+
+    #[test]
+    fn tencent_credential_test_config_carries_app_id_and_signing_flags() {
+        let mut preferences = Preferences::default();
+        preferences.voice_input.asr_provider = "tencent".into();
+        // 测试配置固定用官方基地址，旧服务留下的地址不参与。
+        preferences.voice_input.asr_endpoint = "wss://fixture.invalid/stale".into();
+        preferences.voice_input.asr_model.clear();
+        preferences.voice_input.tencent_app_id = " 1259220000 ".into();
+        preferences.voice_input.tencent_secret_id = " AKIDsyntheticSecretId ".into();
+        preferences.voice_input.asr_token = "syntheticSecretKey".into();
+        preferences.voice_input.doubao_enable_itn = false;
+        preferences.voice_input.doubao_enable_punc = false;
+        let config = credential_test_config(&preferences, "voice.asr").unwrap();
+        assert_eq!(config["provider"], "tencent");
+        assert_eq!(config["endpoint"], "wss://asr.cloud.tencent.com/asr/v2");
+        assert_eq!(config["model"], "Hy-ASR-3.0-preview");
+        assert_eq!(config["token"], "syntheticSecretKey");
+        assert_eq!(config["app_id"], "1259220000");
+        assert_eq!(config["secret_id"], "AKIDsyntheticSecretId");
+        assert_eq!(config["enable_itn"], false);
+        assert_eq!(config["enable_punc"], false);
+        // 配置里的接口地址只可能是官方基地址，不会跟随旧服务的地址。
+        assert!(!config.to_string().contains("fixture.invalid"));
     }
 
     #[test]
@@ -840,6 +1056,15 @@ mod tests {
             mobile_voice_provider_status("doubao", false, true),
             Some("密钥未填写完整，暂用系统识别")
         );
+        assert_eq!(
+            mobile_voice_provider_status("tencent", false, true),
+            Some("腾讯云混元配置不完整，请填写 AppID、SecretID 和 SecretKey")
+        );
+        assert_eq!(
+            mobile_voice_provider_status("tencent", false, false),
+            Some("腾讯云混元配置不完整，请填写 AppID、SecretID 和 SecretKey")
+        );
+        assert_eq!(mobile_voice_provider_status("tencent", true, false), None);
         assert_eq!(
             mobile_voice_provider_status("openai", false, false),
             Some("未填写 API Key，系统识别不可用")

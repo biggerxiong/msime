@@ -9,9 +9,11 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <atomic>
 
-// Streams 16 kHz mono PCM to Doubao ASR while the microphone is recording.
-// Finish() sends the protocol's negative final sequence and returns the final transcript.
+// 录音期间把 16 kHz 单声道 PCM 持续送给豆包或腾讯云流式识别。
+// 豆包路径保持不变：Finish() 发带负序号的结束帧并返回最终转写。
+// 腾讯路径只接本次会话现取的签名地址，先确认业务握手再发音频，发文字 end 帧后只认 final=1。
 class DoubaoAsrClient
 {
   public:
@@ -20,6 +22,8 @@ class DoubaoAsrClient
     DoubaoAsrClient(std::string endpoint, std::string auth_mode, std::string app_key, std::string access_key, std::string resource_id,
                     bool enable_itn, bool enable_punc, bool enable_ddc, std::string boosting_table_id,
                     TranscriptCallback transcript_callback = {});
+    // 腾讯云混元流式识别：只接本次会话现取的签名地址和回调，不接收 AppID、SecretID 或地址设置。
+    DoubaoAsrClient(std::string signed_url, TranscriptCallback transcript_callback);
     ~DoubaoAsrClient();
 
     DoubaoAsrClient(const DoubaoAsrClient &) = delete;
@@ -33,7 +37,9 @@ class DoubaoAsrClient
 
   private:
     void Run();
+    void RunTencent();
 
+    bool tencent_ = false;
     std::string endpoint_;
     std::string auth_mode_;
     std::string app_key_;
@@ -48,6 +54,8 @@ class DoubaoAsrClient
     std::condition_variable cv_;
     std::deque<std::vector<std::uint8_t>> audio_queue_;
     std::size_t queued_bytes_ = 0;
+    // 已由工作线程取走、还没发完的 PCM 也计入同一个上限；否则队列被取空后又能再攒 10 秒。
+    std::size_t pending_bytes_ = 0;
     bool finishing_ = false;
     bool canceled_ = false;
     bool started_ = false;
@@ -56,4 +64,13 @@ class DoubaoAsrClient
     mutable std::mutex result_mutex_;
     std::string result_;
     std::string error_;
+    // 腾讯会话的握手、结束与读线程状态。与 result_mutex_ 分开，join 时不会持有读线程也要的锁。
+    std::mutex tencent_mutex_;
+    std::condition_variable tencent_cv_;
+    bool tencent_handshake_ = false;
+    bool tencent_failed_ = false;
+    bool tencent_end_sent_ = false;
+    bool tencent_final_ = false;
+    bool tencent_receiver_done_ = false;
+    std::atomic<bool> tencent_abort_{false};
 };

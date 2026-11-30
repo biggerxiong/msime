@@ -55,6 +55,9 @@
 		06948089F61E58B72E63160F /* ImeModeMemoryPreference.swift in Sources */ = {isa = PBXBuildFile; fileRef = 703F0A6DF0E8C6C550A36C13 /* ImeModeMemoryPreference.swift */; };
 		06AC3EA2CD767BBB3E2D36C1 /* EnglishCapitalizationPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E383FE4A779706B2E1FD831 /* EnglishCapitalizationPolicy.swift */; };
 		06B58B530F3418642CA2F4B2 /* CustomService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C721F2EB6F186F5A7C93B12 /* CustomService.swift */; };
+		8D5B2C0E3F4A516273849506 /* TencentVoiceClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C4A1B9D2E3F405162738495 /* TencentVoiceClient.swift */; };
+		9E6C3D1F405B627384950617 /* TencentVoiceClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C4A1B9D2E3F405162738495 /* TencentVoiceClient.swift */; };
+		AF7D4E20516C738495061728 /* TencentVoiceClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C4A1B9D2E3F405162738495 /* TencentVoiceClient.swift */; };
 		07476C57B1420853E40ED2DC /* DictionarySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 775DD53BADA1D58681BB57A8 /* DictionarySettingsView.swift */; };
 		084235F917F2BD09C9D4741A /* VerificationCodePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85767C9258553C6420A8C955 /* VerificationCodePolicy.swift */; };
 		0843DB26B52EF1135ACFB09C /* CandidateSkinPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = C186E95B0AA530AEE976FBFC /* CandidateSkinPreview.swift */; };
@@ -1554,6 +1557,7 @@
 		5BD26F465BA4C55F35689C05 /* KeyboardInputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardInputView.swift; sourceTree = "<group>"; };
 		5C67DD61572191810C3ED934 /* TouchPointPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchPointPolicy.swift; sourceTree = "<group>"; };
 		5C721F2EB6F186F5A7C93B12 /* CustomService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomService.swift; sourceTree = "<group>"; };
+		7C4A1B9D2E3F405162738495 /* TencentVoiceClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TencentVoiceClient.swift; sourceTree = "<group>"; };
 		5D3FB46140677FBE04AD2162 /* HandwritingCanvasCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandwritingCanvasCard.swift; sourceTree = "<group>"; };
 		5DC14D6989C1760FF31A6501 /* KeyboardClipboardHistoryCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardClipboardHistoryCapture.swift; sourceTree = "<group>"; };
 		5E0EC1E0D43CE10CB3870A65 /* CompositionCaretPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompositionCaretPolicyTests.swift; sourceTree = "<group>"; };
@@ -2154,6 +2158,7 @@
 				EE605673DBDDC12056B7CE1D /* CommunityPluginAPI.swift */,
 				11A5797A75394D61EEC5B9FD /* CommunityPreviewFixtures.swift */,
 				5C721F2EB6F186F5A7C93B12 /* CustomService.swift */,
+				7C4A1B9D2E3F405162738495 /* TencentVoiceClient.swift */,
 				B958F722D77F264EB1AF5490 /* DoubaoHostFrameCodec.swift */,
 				C7FE5DEC53AAC548F03142BC /* DoubaoVoiceCoordinator.swift */,
 				E380781C2A6D1D0E5BD79134 /* DoubaoWebSocketTransport.swift */,
@@ -4240,6 +4245,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AF7D4E20516C738495061728 /* TencentVoiceClient.swift in Sources */,
 				A9A7873A851745FB5F8BCEB6 /* AICandidatePreference.swift in Sources */,
 				CB29AAB13DFDF52BA721AE79 /* AICandidateProtocol.swift in Sources */,
 				51FD461A541E3DC8A55F97BE /* AIEndpointPolicy.swift in Sources */,
@@ -4489,6 +4495,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				9E6C3D1F405B627384950617 /* TencentVoiceClient.swift in Sources */,
 				4016142889C57B14D0FA5002 /* AIEndpointPolicy.swift in Sources */,
 				71DA3EBF7A244D7349E8DC6F /* AIProviderCatalog.swift in Sources */,
 				E492EEFFA6F2094DF4FC76B0 /* AIProviderCatalogTests.swift in Sources */,
@@ -4572,6 +4579,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				8D5B2C0E3F4A516273849506 /* TencentVoiceClient.swift in Sources */,
 				4865B28D42B5D15B7919076E /* AICandidatePreference.swift in Sources */,
 				05068F463334CCBB5BBCB6BB /* AICandidateProtocol.swift in Sources */,
 				0DE16BB5AD263A97AF3E1EFF /* AIEndpointPolicy.swift in Sources */,

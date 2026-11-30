@@ -16,6 +16,8 @@ export interface VoiceAsrTokens {
   everyapi?: string;
   mistral?: string;
   bailian?: string;
+  /** 腾讯云语音识别的 SecretKey；与 `asr_token` 共用当前槽，旧偏好没有这一项。 */
+  tencent?: string;
 }
 
 export interface VoiceInputConfiguration {
@@ -42,6 +44,10 @@ export interface VoiceInputConfiguration {
   asr_endpoint: string;
   asr_token: string;
   asr_tokens?: VoiceAsrTokens;
+  /** 腾讯云语音识别的 AppID；旧偏好没有这一项，只在用户显式保存后写入。 */
+  tencent_app_id?: string;
+  /** 腾讯云语音识别的 SecretID；SecretKey 存在 `asr_token` / `asr_tokens["tencent"]`。 */
+  tencent_secret_id?: string;
   asr_app_key: string;
   doubao_auth_mode: string;
   asr_resource_id: string;
@@ -98,6 +104,8 @@ export const DEFAULT_VOICE_INPUT_CONFIGURATION: VoiceInputConfiguration = {
   asr_endpoint: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
   asr_token: "",
   asr_tokens: {},
+  tencent_app_id: "",
+  tencent_secret_id: "",
   asr_app_key: "",
   doubao_auth_mode: "api_key",
   asr_resource_id: "volc.seedasr.sauc.duration",
@@ -139,6 +147,12 @@ export class VoiceInputConfigurationPolicy {
       // 出厂识别服务就是本地模型，新装还没有模型时录音会被 `HarmonyVoiceRecognizer.start` 以同一句话拒绝；这里先告诉用户去哪下载，不落到下面的「不可用，请检查设置」。
       return "使用本机模型识别，请先在设置中下载并选择本地语音模型；原始音频不会离开设备。";
     }
+    if (config.asr_provider === "tencent") {
+      const missing: string | null = TencentCredentialPolicy.missing(config);
+      return missing === null
+        ? "使用腾讯云混元流式语音识别；原始音频会发送到腾讯云。"
+        : missing;
+    }
     if (DoubaoCredentialPolicy.attempted(config)) {
       return "使用豆包实时语音识别；原始音频会发送到豆包。";
     }
@@ -161,6 +175,54 @@ export class VoiceInputConfigurationPolicy {
       return "使用 HarmonyOS 系统语音识别；输入法不会保存原始音频。";
     }
     return "当前语音服务不可用，请检查设置。";
+  }
+}
+
+/**
+ * 腾讯云混元的三项凭据。AppID、SecretID 和 SecretKey 各自只从腾讯自己的字段与槽位读取，
+ * 不借用当前服务商的 `asr_endpoint`、热词或旧 token；缺项时明确拒绝，不悄悄回系统识别。
+ */
+export class TencentCredentialPolicy {
+  /** 共享目录里的默认模型；服务目录不可用时面板也用它，不在宿主里另写签名或请求规则。 */
+  static readonly DEFAULT_MODEL: string = "Hy-ASR-3.0-preview";
+
+  static appId(config: VoiceInputConfiguration): string {
+    return (config.tencent_app_id ?? "").trim();
+  }
+
+  static secretId(config: VoiceInputConfiguration): string {
+    return (config.tencent_secret_id ?? "").trim();
+  }
+
+  /** SecretKey：当前框优先，空时取 `asr_tokens.tencent`，与共享解析一致。 */
+  static secretKey(config: VoiceInputConfiguration): string {
+    const flat: string = config.asr_token.trim();
+    return flat.length > 0 ? flat : (config.asr_tokens?.tencent ?? "").trim();
+  }
+
+  static model(config: VoiceInputConfiguration): string {
+    const model: string = config.asr_model.trim();
+    return model.length > 0 ? model : TencentCredentialPolicy.DEFAULT_MODEL;
+  }
+
+  /** 选了腾讯云就始终按腾讯云走，不因为缺凭据而换成系统识别。 */
+  static attempted(config: VoiceInputConfiguration): boolean {
+    return config.asr_provider === "tencent";
+  }
+
+  /** 缺的那一项，给语音面板显示；配置齐全时为 null。格式仍由共享签名接口在开始识别时校验。 */
+  static missing(config: VoiceInputConfiguration): string | null {
+    if (!TencentCredentialPolicy.attempted(config)) return null;
+    if (TencentCredentialPolicy.appId(config).length === 0) {
+      return "腾讯云缺少 AppID，请在设置中填写";
+    }
+    if (TencentCredentialPolicy.secretId(config).length === 0) {
+      return "腾讯云缺少 SecretID，请在设置中填写";
+    }
+    if (TencentCredentialPolicy.secretKey(config).length === 0) {
+      return "腾讯云缺少 SecretKey，请在设置中填写";
+    }
+    return null;
   }
 }
 

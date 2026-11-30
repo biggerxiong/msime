@@ -6,6 +6,7 @@ pub mod asr;
 pub mod doubao;
 pub mod doubao_auth;
 pub mod probe;
+pub mod tencent_asr;
 pub mod translation;
 
 pub(crate) fn is_all_asterisks(value: &str) -> bool {
@@ -33,6 +34,9 @@ pub fn test_service(service: &str, config: &serde_json::Value) -> probe::ProbeRe
     if service == "voice.asr" {
         if config.get("provider").and_then(serde_json::Value::as_str) == Some("doubao") {
             return doubao::test(config, &doubao::WebSocketTransport);
+        }
+        if config.get("provider").and_then(serde_json::Value::as_str) == Some("tencent") {
+            return tencent_asr::test(config, &tencent_asr::WebSocketTransport);
         }
         return asr::test(config, &asr::HttpTransport);
     }

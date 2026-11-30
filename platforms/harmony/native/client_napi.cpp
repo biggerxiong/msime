@@ -131,10 +131,12 @@ static napi_value response(napi_env env, char *value) {
 // same empty buffer used for other argument failures.
 constexpr size_t kMaxTextArgumentBytes = 17 * 1024 * 1024;
 
-static bool argumentText(napi_env env, napi_value value, std::string &out) {
+static bool argumentText(napi_env env, napi_value value, std::string &out,
+                        size_t maximum = kMaxTextArgumentBytes) {
     size_t length = 0;
     if (napi_get_value_string_utf8(env, value, nullptr, 0, &length) != napi_ok) return false;
-    if (length > kMaxTextArgumentBytes) return false;
+    // 通用上限先拦住任意大字符串；需要更小协议上限的入口再传 maximum。
+    if (length > kMaxTextArgumentBytes || length > maximum) return false;
     out.assign(length, '\0');
     size_t written = 0;
     if (napi_get_value_string_utf8(env, value, out.data(), length + 1, &written) != napi_ok) {
@@ -425,6 +427,38 @@ static napi_value SnapshotRestore(napi_env env, napi_callback_info info) {
 }
 
 TEXT_ENTRY(VoiceHotwordCorrect, msime_client_voice_hotword_correct)
+// 语音服务的静态目录和工作线程之外的换槽补丁：纯函数，不读写偏好、不联网。返回里可能有
+// 旧服务的令牌，调用方不得记录；设置页只在原生面板里使用它们。
+static napi_value VoiceProviderCatalog(napi_env env, napi_callback_info) {
+    return response(env, msime_client_voice_provider_catalog());
+}
+TEXT_ENTRY(VoiceProviderUpdate, msime_client_voice_provider_update)
+// 腾讯云混元流式识别的签名地址：每次开始识别现取，纯计算、不联网。地址和请求都属敏感数据，
+// 不在 native 日志里记录，也不交给 WebView；这里只做有上限的 JSON 转发。
+static napi_value TencentAsrWebsocketUrl(napi_env env, napi_callback_info info) {
+    std::vector<napi_value> argv;
+    std::string text;
+    constexpr size_t kMaxUrlRequestBytes = 32768;
+    if (!arguments(env, info, 1, argv)
+            || !argumentText(env, argv[0], text, kMaxUrlRequestBytes)) {
+        return response(env, msime_client_tencent_asr_websocket_url(nullptr, 0));
+    }
+    return response(env, msime_client_tencent_asr_websocket_url(
+        reinterpret_cast<const uint8_t *>(text.data()), text.size()));
+}
+// 腾讯云流式识别的一帧回包：纯计算，分句状态由 ArkTS 传回，按句拼接触发仍在共享 Rust。
+// 请求里还带着按句历史，上限用共享的解码请求上限；原始回包仍按 1 MiB 检查。
+static napi_value TencentAsrDecodeMessage(napi_env env, napi_callback_info info) {
+    std::vector<napi_value> argv;
+    std::string text;
+    constexpr size_t kMaxDecodeRequestBytes = MSIME_TENCENT_ASR_DECODE_REQUEST_MAX_BYTES;
+    if (!arguments(env, info, 1, argv)
+            || !argumentText(env, argv[0], text, kMaxDecodeRequestBytes)) {
+        return response(env, msime_client_tencent_asr_decode_message(nullptr, 0));
+    }
+    return response(env, msime_client_tencent_asr_decode_message(
+        reinterpret_cast<const uint8_t *>(text.data()), text.size()));
+}
 // 本地模型最终文本里的汉字数字改写成数字；纯函数，只改写不自带 ITN 的 kind。
 TEXT_ENTRY(VoiceNormalizeNumbers, msime_client_voice_normalize_numbers)
 // 识别结果上屏前按共享偏好处理标点；只由最终结果路径调用。
@@ -702,6 +736,12 @@ static napi_value CommunityResourceLibrary(napi_env env, napi_callback_info info
 // progress. Keep parsing, file locks and atomic replacement off the ArkTS thread.
 static napi_value VocabularyReview(napi_env env, napi_callback_info info) {
     return queueRequest(env, info, msime_client_vocabulary_review, "MSIME vocabulary review");
+}
+
+// 设置页的「测试配置」：共享层会阻塞网络最多约 15 秒，所以放在工作线程上，ArkTS 只等
+// {ok,message}；请求含凭据，不记录也不回显提供方原文。
+static napi_value TestApiCredential(napi_env env, napi_callback_info info) {
+    return queueRequest(env, info, msime_client_test_api_credential, "MSIME API credential test");
 }
 
 // 键盘长按菜单的「加入生词本」写进键盘自己沙箱里的生词本：要取词书目录的文件锁、读写整本生词本，不在 ArkTS 线程上做。设置应用导入键盘发布的那本时的合并（personalWordbookMerge）和键盘清走交过的词（personalWordbookDrain）是同步的，因为共享沙箱的导入本身就在主线程上同步进行（SharedStateMirror），和统计的合并一样；请求里只有文件路径，生词本平常很小，代价是工作线程正拿着词书目录的锁（例如导入一份大词表）时主线程要等它做完。
@@ -2203,6 +2243,11 @@ static napi_value Init(napi_env env, napi_value exports) {
         ENTRY("voiceCancel", VoiceCancel),
         ENTRY("voiceApply", VoiceApply),
         ENTRY("voiceHotwords", VoiceHotwords),
+        ENTRY("voiceProviderCatalog", VoiceProviderCatalog),
+        ENTRY("voiceProviderUpdate", VoiceProviderUpdate),
+        ENTRY("tencentAsrWebsocketUrl", TencentAsrWebsocketUrl),
+        ENTRY("tencentAsrDecodeMessage", TencentAsrDecodeMessage),
+        ENTRY("testApiCredential", TestApiCredential),
         ENTRY("voiceHotwordCorrect", VoiceHotwordCorrect),
         ENTRY("voiceNormalizeNumbers", VoiceNormalizeNumbers),
         ENTRY("voicePunctuation", VoicePunctuation),

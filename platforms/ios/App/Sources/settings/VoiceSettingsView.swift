@@ -15,7 +15,7 @@ struct VoiceSettingsView: View {
   @State private var saveFailed = false
   @State private var pauseSaveFailed = false
 
-  /// 豆包的标点开关，与 `CustomServiceConfiguration` 读写的是同一个键。
+  /// 豆包与腾讯云共用的标点开关，与 `CustomServiceConfiguration` 读写的是同一个键。
   private static let punctuationKey = "service.voice.enable_punc"
 
   var body: some View {
@@ -30,11 +30,13 @@ struct VoiceSettingsView: View {
                           sheetTitle: "识别语言", identifier: "voiceLanguagePicker")
           DesignDivider()
           DesignToggleRow(title: "自动添加标点",
-                          subtitle: provider == .doubao ? nil : "只对豆包生效；其他识别服务的标点用下面的「语音标点」",
-                          info: Self.doubaoPunctuationHint,
-                          // 非豆包时只禁用开关，「?」照样能点开：说明讲的正是其他识别服务该用「语音标点」。
-                          enabled: provider == .doubao,
-                          isOn: Binding(get: { provider == .doubao && punctuation }, set: savePunctuation))
+                          subtitle: provider == .doubao || provider == .tencent
+                            ? nil : "只对豆包和腾讯云生效；其他识别服务的标点用下面的「语音标点」",
+                          info: provider == .tencent ? Self.tencentPunctuationHint : Self.doubaoPunctuationHint,
+                          // 不支持时只禁用开关，「?」照样能点开：说明讲的正是其他识别服务该用「语音标点」。
+                          enabled: provider == .doubao || provider == .tencent,
+                          isOn: Binding(get: { (provider == .doubao || provider == .tencent) && punctuation },
+                                        set: savePunctuation))
             .accessibilityIdentifier("voicePunctuationToggle")
           DesignDivider()
           DesignSelectRow(title: "语音标点", info: Self.punctuationModeHint,
@@ -151,6 +153,9 @@ struct VoiceSettingsView: View {
 
   /// 与 Android `VoicePage` 的「自动添加标点」说明相同。
   static let doubaoPunctuationHint = "只决定豆包识别要不要在结果里加标点。本地模型、系统识别和其他服务自己会加标点，要去掉或替换它们，用下面的「语音标点」"
+
+  /// 腾讯云的开关实际控制 `filter_punc`：只决定识别结果保留还是去掉句末句号，不会另行补标点。
+  static let tencentPunctuationHint = "只决定腾讯云识别结果里保留还是去掉句末句号，腾讯云不会另行补标点。其他识别服务和所有标点处理用下面的「语音标点」"
 
   /// 与 Android `VoicePage.PUNCTUATION_MODE_HINT` 相同。
   static let punctuationModeHint = "识别结果上屏前怎么处理标点，对所有识别服务和 AI 润色后的结果都生效。智能添加：识别出什么标点就上屏什么；省略句末标点：「你好。」上屏为「你好」；省略所有标点：「天啊！他是谁？」上屏为「天啊他是谁」；空格代替标点：上屏为「天啊 他是谁」。小数点、时间里的冒号和引号括号不受影响"

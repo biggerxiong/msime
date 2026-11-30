@@ -34,7 +34,7 @@ enum AIProviderPreset: String, CaseIterable, Codable, Sendable {
 // 文件识别复用共享 multipart 编码，百炼使用带 input_audio 的 Chat Completions JSON；目录元数据由共享 Rust 提供。
 // `local` 与 `system` 在设备上识别，不带接口、模型或密钥；枚举原始值保持既有 UserDefaults 格式。
 enum VoiceProviderPreset: String, CaseIterable, Codable, Sendable {
-  case local, system, everyAPI, doubao, openAI, siliconFlow, groq, mistral, bailian, custom
+  case local, system, everyAPI, doubao, openAI, siliconFlow, groq, mistral, bailian, tencent, custom
 
   /// Recognized on the phone: no endpoint, model or key, and audio never leaves the device (for `system`, whenever the device can recognize the language by itself).
   var isOnDevice: Bool { self == .local || self == .system }
@@ -47,6 +47,7 @@ enum VoiceProviderPreset: String, CaseIterable, Codable, Sendable {
     case .system: "系统语音识别"
     case .everyAPI: "EveryAPI"
     case .doubao: "豆包 · WebSocket"
+    case .tencent: "腾讯云 · 混元"
     case .openAI: "OpenAI"
     case .siliconFlow: "硅基流动 · SenseVoice"
     case .groq: "Groq · Whisper"
@@ -58,8 +59,22 @@ enum VoiceProviderPreset: String, CaseIterable, Codable, Sendable {
   var endpoint: String {
     switch self {
     case .local, .system, .custom: ""
+    // 腾讯云只连官方流式地址；旧配置里留下的自定义地址不参与签名和连接。
+    case .tencent: Self.tencentEndpoint
     default: catalogPreset?.endpoint ?? ""
     }
+  }
+
+  /// 腾讯云流式识别固定的官方地址，界面只读，签名地址每次开始识别时现取。
+  static let tencentEndpoint = "wss://asr.cloud.tencent.com/asr/v2"
+  static let tencentDefaultModel = "Hy-ASR-3.0-preview"
+  /// 共享目录不可用时仍保留官方建议的三个模型。
+  static let tencentModels = ["Hy-ASR-3.0-preview", "16k_zh_en", "16k_zh"]
+
+  /// 共享目录给出的腾讯模型若包含默认模型，就按默认模型在前的顺序展示；否则回到内置的三个建议。
+  private static func orderedTencentModels(_ shared: [String]?) -> [String] {
+    guard let shared, shared.contains(tencentDefaultModel) else { return tencentModels }
+    return [tencentDefaultModel] + shared.filter { $0 != tencentDefaultModel }
   }
 
   private var catalogPreset: VoiceProviderCatalog.Provider? {
@@ -73,6 +88,7 @@ enum VoiceProviderPreset: String, CaseIterable, Codable, Sendable {
     switch self {
     case .local, .system, .custom: []
     case .doubao: ["volc.seedasr.sauc.duration"]
+    case .tencent: Self.orderedTencentModels(catalogPreset?.models)
     default: catalogPreset?.models ?? []
     }
   }
@@ -110,6 +126,8 @@ enum CredentialStatusPolicy {
 struct CustomServiceConfiguration: Codable, Sendable, Equatable {
   private static let maximumPromptBytes = 32 * 1024
   private static let maximumDoubaoFieldBytes = 8 * 1024
+  /// 腾讯云 SecretKey 与共享凭据校验一致的上限（`credential::usable_token` 的 8192 字节）。
+  private static let maximumTencentSecretKeyBytes = 8 * 1024
   var provider: AIProviderPreset = .custom
   var voiceProvider: VoiceProviderPreset = .local
   var voiceAppKey = ""
@@ -118,9 +136,19 @@ struct CustomServiceConfiguration: Codable, Sendable, Equatable {
   var doubaoEnablePunctuation = true
   var doubaoEnableDDC = false
   var doubaoBoostingTableID = ""
+  /// 腾讯云 AppID 与 SecretID 只存在本机 `service.voice.presets.tencent` 槽位；SecretKey 在钥匙串的腾讯专有 scope。
+  var tencentAppID = ""
+  var tencentSecretID = ""
   var endpoint = ""
   var model = ""
   var prompt = "请润色以下文字，保持原意，只返回修改后的文字。"
+
+  /// 腾讯云的 AppID/SecretID 不进入编码后的键盘 AI 配置；新字段用默认值，旧配置的缺失键仍按原有严格规则读取。
+  private enum CodingKeys: String, CodingKey {
+    case provider, voiceProvider, voiceAppKey, voiceResourceID
+    case doubaoEnableITN, doubaoEnablePunctuation, doubaoEnableDDC, doubaoBoostingTableID
+    case endpoint, model, prompt
+  }
 
   static func load(_ kind: CustomServiceKind, defaults: UserDefaults = .standard) -> Self {
     var result = Self()
@@ -140,7 +168,19 @@ struct CustomServiceConfiguration: Codable, Sendable, Equatable {
       result.doubaoBoostingTableID = defaults.string(forKey: "service.voice.boosting_table_id") ?? ""
     }
     result.model = defaults.string(forKey: "service.\(kind.rawValue).model") ?? ""
-    if kind == .voice { result.model = currentVoiceModel(result.model, for: result.voiceProvider) }
+    if kind == .voice {
+      result.model = currentVoiceModel(result.model, for: result.voiceProvider)
+      if result.voiceProvider == .tencent {
+        let tencentPrefix = "service.voice.presets.tencent"
+        result.tencentAppID = defaults.string(forKey: tencentPrefix + ".app_id") ?? ""
+        result.tencentSecretID = defaults.string(forKey: tencentPrefix + ".secret_id") ?? ""
+        // 腾讯云只使用固定官方地址；旧服务留下的自定义地址不参与签名和连接。
+        result.endpoint = VoiceProviderPreset.tencentEndpoint
+        if result.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          result.model = result.voiceProvider.models.first ?? ""
+        }
+      }
+    }
     result.prompt = defaults.string(forKey: "service.\(kind.rawValue).prompt") ?? result.prompt
     return result
   }
@@ -169,6 +209,14 @@ struct CustomServiceConfiguration: Codable, Sendable, Equatable {
     result.voiceProvider = provider
     result.endpoint = defaults.string(forKey: prefix + ".endpoint") ?? provider.endpoint
     result.model = currentVoiceModel(defaults.string(forKey: prefix + ".model") ?? provider.models.first ?? "", for: provider)
+    if provider == .tencent {
+      result.tencentAppID = defaults.string(forKey: prefix + ".app_id") ?? ""
+      result.tencentSecretID = defaults.string(forKey: prefix + ".secret_id") ?? ""
+      result.endpoint = VoiceProviderPreset.tencentEndpoint
+      if result.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        result.model = provider.models.first ?? ""
+      }
+    }
     return result
   }
 
@@ -176,6 +224,10 @@ struct CustomServiceConfiguration: Codable, Sendable, Equatable {
     let prefix = "service.voice.presets.\(voiceProvider.rawValue)"
     defaults.set(endpoint, forKey: prefix + ".endpoint")
     defaults.set(model, forKey: prefix + ".model")
+    if voiceProvider == .tencent {
+      defaults.set(tencentAppID, forKey: prefix + ".app_id")
+      defaults.set(tencentSecretID, forKey: prefix + ".secret_id")
+    }
   }
 
   private func storePreset(in defaults: UserDefaults) {
@@ -202,6 +254,35 @@ struct CustomServiceConfiguration: Codable, Sendable, Equatable {
       && !value.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
   }
 
+  /// 与共享 Rust 的 `valid_tencent_app_id` 相同：空值保留，非空时是最多 64 字节的 ASCII 数字。
+  static func validTencentAppID(_ value: String) -> Bool {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty || (trimmed.utf8.count <= 64 && trimmed.allSatisfy { $0.isASCII && $0.isNumber })
+  }
+
+  /// 与共享 Rust 的 `valid_tencent_secret_id` 相同：空值保留，非空时是最多 256 字节的 ASCII 字母数字、下划线或短横线。
+  static func validTencentSecretID(_ value: String) -> Bool {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty || (trimmed.utf8.count <= 256 && trimmed.unicodeScalars.allSatisfy { scalar in
+      scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || scalar == "_" || scalar == "-")
+    })
+  }
+
+  /// 与共享 Rust 的 `tencent_asr::valid_secret_key` 相同：非空时是有界、单行、不是掩码占位的 ASCII 文本。
+  static func validTencentSecretKey(_ value: String) -> Bool {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    return !trimmed.isEmpty && trimmed.utf8.count <= maximumTencentSecretKeyBytes
+      && trimmed.unicodeScalars.allSatisfy { $0.isASCII && !CharacterSet.controlCharacters.contains($0) }
+      && !trimmed.hasPrefix("<") && !trimmed.allSatisfy { $0 == "*" }
+  }
+
+  private func validateTencentFields(secretKey: String) throws {
+    guard Self.validTencentAppID(tencentAppID), Self.validTencentSecretID(tencentSecretID),
+          secretKey.isEmpty || Self.validTencentSecretKey(secretKey) else {
+      throw ServiceFailure(message: "腾讯云 AppID、SecretID 或 SecretKey 不完整或不合法。")
+    }
+  }
+
   private func validateDoubaoFields() throws {
     guard Self.validDoubaoField(voiceAppKey), Self.validDoubaoField(voiceResourceID),
           Self.validDoubaoField(doubaoBoostingTableID) else {
@@ -214,6 +295,13 @@ struct CustomServiceConfiguration: Codable, Sendable, Equatable {
                     allowsLocalHTTP: Bool = false) throws -> URL {
     let modelValid = !requiresModel
       || (!model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.utf8.count <= 256)
+    // 腾讯云只连固定的官方地址；签名地址由 `TencentVoiceClient` 在每次开始时现取，不从偏好读取地址。
+    if voiceProvider == .tencent {
+      guard modelValid, let url = URL(string: VoiceProviderPreset.tencentEndpoint) else {
+        throw ServiceFailure(message: "请选择腾讯云语音识别模型。")
+      }
+      return url
+    }
     if allowsLocalHTTP {
       let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
       if AIEndpointPolicy.problem(trimmed) == .cleartextPublicHost {
@@ -238,6 +326,10 @@ struct CustomServiceConfiguration: Codable, Sendable, Equatable {
       defaults.set(voiceProvider.rawValue, forKey: "service.voice.provider")
       return
     }
+    if kind == .voice && voiceProvider == .tencent {
+      try saveTencent(token: token, defaults: defaults)
+      return
+    }
     if kind == .voice && voiceProvider == .doubao { try validateDoubaoFields() }
     let url = try validatedURL(allowWebSocket: kind == .voice && voiceProvider == .doubao, allowsLocalHTTP: kind == .ai)
     if !token.isEmpty { try ServiceTokenStore.write(token, kind: kind, url: url) }
@@ -258,6 +350,24 @@ struct CustomServiceConfiguration: Codable, Sendable, Equatable {
     defaults.set(url.absoluteString, forKey: "service.\(kind.rawValue).endpoint")
     defaults.set(model.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "service.\(kind.rawValue).model")
     defaults.set(prompt, forKey: "service.\(kind.rawValue).prompt")
+  }
+
+  /// 腾讯云只保存固定官方地址与自己的 AppID/SecretID 槽位；SecretKey 走钥匙串的腾讯专有 scope，不碰豆包字段。
+  private func saveTencent(token: String, defaults: UserDefaults) throws {
+    try validateTencentFields(secretKey: token)
+    var saved = self
+    saved.endpoint = VoiceProviderPreset.tencentEndpoint
+    if saved.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      saved.model = saved.voiceProvider.models.first ?? ""
+    }
+    if !token.isEmpty { try ServiceTokenStore.writeTencentVoice(token) }
+    saved.storeVoicePreset(in: defaults)
+    defaults.set(saved.voiceProvider.rawValue, forKey: "service.voice.provider")
+    defaults.set(saved.doubaoEnableITN, forKey: "service.voice.enable_itn")
+    defaults.set(saved.doubaoEnablePunctuation, forKey: "service.voice.enable_punc")
+    defaults.set(saved.endpoint, forKey: "service.voice.endpoint")
+    defaults.set(saved.model.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "service.voice.model")
+    defaults.set(saved.prompt, forKey: "service.voice.prompt")
   }
 }
 
@@ -282,6 +392,14 @@ extension CustomServiceConfiguration {
 enum ServiceTokenStore {
   /// The voice polish pass's own key, when it does not follow 「AI 设置」; kept apart from the AI key even on the same host.
   static let polishScope = "polish"
+  /// 腾讯云语音识别的 SecretKey 与普通语音密钥分槽；账号键固定用官方地址，界面改地址也不换槽。
+  static let tencentVoiceScope = "voice.tencent"
+  static let tencentVoiceOrigin = URL(string: VoiceProviderPreset.tencentEndpoint)!
+
+  static func readTencentVoice() throws -> String { try read(scope: tencentVoiceScope, url: tencentVoiceOrigin) }
+  static func writeTencentVoice(_ token: String) throws {
+    try write(token, scope: tencentVoiceScope, url: tencentVoiceOrigin)
+  }
 
   private static func query(_ scope: String, _ url: URL) -> [String: Any] {
     [kSecClass as String: kSecClassGenericPassword,
@@ -336,6 +454,10 @@ enum CustomServiceClient {
                       text: String = "", wav: Data? = nil, pcm: Data? = nil, token: String,
                       language: String? = nil, generation: UInt64 = 1, doubaoClient: DoubaoVoiceClient? = nil,
                       sessionConfiguration: URLSessionConfiguration = .ephemeral) async throws -> String {
+    // 腾讯云只提供流式接口，整段录音不能退回成 multipart 或静默改用其他协议。
+    if kind == .voice && configuration.voiceProvider == .tencent {
+      throw ServiceFailure(message: "腾讯云语音识别只支持边说边识别，不能上传整段录音。")
+    }
     if kind == .voice && configuration.voiceProvider == .doubao {
       guard let doubaoClient else { throw ServiceFailure(message: "豆包语音需要原生 host codec。") }
       guard let pcm, !pcm.isEmpty else { throw ServiceFailure(message: "请先录音。") }
@@ -378,12 +500,30 @@ enum CustomServiceClient {
     }
   }
 
+  /// 腾讯云混元流式识别：签名地址每次现取，读出业务握手后才开始发送 PCM，最终结果只来自服务端的 final。
+  static func streamTencent(configuration: CustomServiceConfiguration, token: String,
+                            client: TencentVoiceClient?, pcm: AsyncStream<Data>,
+                            partial: @escaping (String) -> Void) async throws -> String {
+    guard let client else { throw ServiceFailure(message: "腾讯云语音需要原生 host codec。") }
+    return try await client.transcribeLive(configuration: configuration, secretKey: token,
+                                           pcm: pcm, partial: partial)
+  }
+
   /// 「测试连接」, the desktop's credential test: a one-word chat for AI and one second of silence for voice. Any 2xx proves the endpoint, model and key, whatever the reply says; for Doubao, an empty transcript means the handshake was accepted.
   static func test(kind: CustomServiceKind, configuration: CustomServiceConfiguration, token: String,
                    doubaoClient: DoubaoVoiceClient? = nil,
                    sessionConfiguration: URLSessionConfiguration = .ephemeral) async throws {
     // 16 kHz mono 16-bit, the format the recorder produces.
     let silence = Data(count: 32_000)
+    // 腾讯云的测试走共享 Rust 的凭据探测；C ABI 会阻塞到约 15 秒，必须在后台线程调用。
+    if kind == .voice && configuration.voiceProvider == .tencent {
+      _ = try await TencentHostCodec().testCredential(
+        appID: configuration.tencentAppID, secretID: configuration.tencentSecretID,
+        secretKey: token, model: configuration.model,
+        enableITN: configuration.doubaoEnableITN,
+        enablePunctuation: configuration.doubaoEnablePunctuation)
+      return
+    }
     if kind == .voice && configuration.voiceProvider == .doubao {
       guard let doubaoClient else { throw ServiceFailure(message: "豆包语音需要原生 host codec。") }
       let url = try configuration.validatedURL(requiresModel: false, allowWebSocket: true)
@@ -418,6 +558,9 @@ enum CustomServiceClient {
 
   static func makeRequest(kind: CustomServiceKind, configuration: CustomServiceConfiguration, prompt: String,
                           text: String, wav: Data?, token: String, language: String? = nil) throws -> URLRequest {
+    if kind == .voice && configuration.voiceProvider == .tencent {
+      throw ServiceFailure(message: "腾讯云语音识别只支持边说边识别，不能上传整段录音。")
+    }
     let url = try configuration.validatedURL(allowsLocalHTTP: kind == .ai)
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
@@ -474,6 +617,9 @@ enum ModelCatalogClient {
   }
 
   static func modelsURL(configuration: CustomServiceConfiguration, kind: CustomServiceKind) throws -> URL {
+    if kind == .voice && configuration.voiceProvider == .tencent {
+      throw ServiceFailure(message: "腾讯云语音识别的模型由固定接口提供，不需要获取模型列表。")
+    }
     let endpoint = try configuration.validatedURL(requiresModel: false, allowsLocalHTTP: kind == .ai)
     var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)!
     var path = parts.path
@@ -489,6 +635,9 @@ enum ModelCatalogClient {
 
   static func fetch(configuration: CustomServiceConfiguration, kind: CustomServiceKind,
                     token: String, sessionConfiguration: URLSessionConfiguration = .ephemeral) async throws -> [String] {
+    if kind == .voice && configuration.voiceProvider == .tencent {
+      throw ServiceFailure(message: "腾讯云语音识别的模型由固定接口提供，不需要获取模型列表。")
+    }
     let key = token.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !key.isEmpty else { throw ServiceFailure(message: "请先填写 API Key，或使用已保存的密钥。") }
     let baseURL = try modelsURL(configuration: configuration, kind: kind)

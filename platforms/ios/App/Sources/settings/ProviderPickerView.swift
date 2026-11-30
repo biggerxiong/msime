@@ -3,8 +3,8 @@ import SwiftUI
 struct ProviderIcon: View {
   let id: String
   var size: CGFloat = 40
-  /// Choices drawn with a system symbol rather than a provider logo: the custom endpoint and the two on-device recognizers.
-  private static let symbols = ["custom": "slider.horizontal.3", "local": "cpu", "system": "waveform"]
+  /// Choices drawn with a system symbol rather than a provider logo: the custom endpoint, the two on-device recognizers and Tencent, which has no bundled logo.
+  private static let symbols = ["custom": "slider.horizontal.3", "local": "cpu", "system": "waveform", "tencent": "cloud"]
 
   var body: some View {
     Group {

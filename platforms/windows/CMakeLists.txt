@@ -1388,8 +1388,22 @@ if(WIN32 AND MSIME_WINDOWS7_CLIENT)
   else()
     target_compile_options(windows7-websocket-runtime PRIVATE -Wall -Wextra -Werror)
   endif()
-  add_test(NAME windows7-websocket-runtime COMMAND windows7-websocket-runtime)
-  set_tests_properties(windows7-websocket-runtime PROPERTIES TIMEOUT 10)
+  # CTest 真正跑一次合成 TLS 回环往返，而不是只探测 CURL 是否支持 wss。临时 CA、私钥和动态端口由 Python 驱动生成；
+  # 缺 Python 时注册一个明确失败的测试，避免在真实 Windows 门禁里被默默跳过。
+  find_program(MSIME_WINDOWS7_PYTHON NAMES python3 python)
+  if(MSIME_WINDOWS7_PYTHON)
+    add_test(NAME windows7-websocket-runtime
+             COMMAND "${MSIME_WINDOWS7_PYTHON}"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/run_windows7_websocket_fixture.py"
+                     "$<TARGET_FILE:windows7-websocket-runtime>")
+  else()
+    message(WARNING "Python 3 was not found; windows7-websocket-runtime will fail instead of silently skipping")
+    add_test(NAME windows7-websocket-runtime COMMAND ${CMAKE_COMMAND} -E false)
+  endif()
+  # 回环子进程必须绕过用户配置的 HTTP 代理；CTest 环境会传给 Python 驱动和实际客户端。
+  set_tests_properties(windows7-websocket-runtime PROPERTIES
+                       TIMEOUT 90
+                       ENVIRONMENT "NO_PROXY=127.0.0.1,localhost;no_proxy=127.0.0.1,localhost")
 endif()
 
 find_package(Threads REQUIRED)

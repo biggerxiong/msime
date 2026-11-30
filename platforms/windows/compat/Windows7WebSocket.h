@@ -46,7 +46,12 @@ public:
     std::size_t offset = 0;
     while (offset < headers.size()) {
       const auto end = headers.find("\r\n", offset);
-      if (end == std::string::npos || end == offset) return false;
+      if (end == std::string::npos) return false;
+      // 空头列表合法：没有要发的头时各调用方都可以直接传空串。
+      if (end == offset) {
+        offset = end + 2;
+        continue;
+      }
       const auto line = headers.substr(offset, end - offset);
       if (line.find_first_of("\r\n\0", 0, 3) != std::string::npos) return false;
       auto* list = curl_slist_append(headers_, line.c_str());
@@ -79,7 +84,8 @@ public:
   const char* test_error() const { return error_; }
 #endif
 
-  bool send(const std::vector<std::uint8_t>& packet) {
+  // text_mode 默认关闭，既有豆包调用仍发二进制；腾讯云的控制消息用它发文字。
+  bool send(const std::vector<std::uint8_t>& packet, bool text_mode = false) {
     if (!curl_ || packet.empty() || packet.size() > maximum_message) return false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     std::size_t offset = 0;
@@ -88,7 +94,8 @@ public:
       CURLcode result;
       {
         std::lock_guard<std::mutex> lock(io_);
-        result = curl_ws_send(curl_, packet.data() + offset, packet.size() - offset, &sent, 0, CURLWS_BINARY);
+        result = curl_ws_send(curl_, packet.data() + offset, packet.size() - offset, &sent, 0,
+                              text_mode ? CURLWS_TEXT : CURLWS_BINARY);
       }
       if (sent > packet.size() - offset) return false;
       offset += sent;
@@ -100,7 +107,11 @@ public:
     return false;
   }
 
-  bool receive(std::vector<std::uint8_t>& message) {
+  // text_mode 为 true 时只收 UTF-8 文字帧，分片按到达顺序拼成一个完整消息；
+  // 二进制模式仍只收二进制帧，两种消息不会串线。
+  // idle 只表示这段等待时间内没有新帧（读截止时间到了），不是断线：静音期服务端不下发任何帧。
+  bool receive(std::vector<std::uint8_t>& message, bool text_mode = false, bool* idle = nullptr) {
+    if (idle) *idle = false;
     message.clear();
     if (!curl_) return false;
     std::array<std::uint8_t, 8192> buffer{};
@@ -127,12 +138,16 @@ public:
       }
       if (result != CURLE_OK || (flags & CURLWS_CLOSE)) return false;
       if (flags & (CURLWS_PING | CURLWS_PONG)) continue;
-      if (!(flags & CURLWS_BINARY) || remaining < 0 || received > maximum_message - message.size() ||
+      const auto data_flag = text_mode ? CURLWS_TEXT : CURLWS_BINARY;
+      const auto other_flag = text_mode ? CURLWS_BINARY : CURLWS_TEXT;
+      if (!(flags & data_flag) && !(flags & CURLWS_CONT)) return false;
+      if ((flags & other_flag) || remaining < 0 || received > maximum_message - message.size() ||
           static_cast<std::uint64_t>(remaining) > maximum_message - message.size() - received)
         return false;
       message.insert(message.end(), buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(received));
       if (remaining == 0 && !(flags & CURLWS_CONT)) return true;
     }
+    if (idle && !closed_.load()) *idle = true;
     return false;
   }
 

@@ -95,6 +95,46 @@ inline std::wstring_view doubao_stream_endpoint_id(std::vector<StreamEndpoint> c
 // 豆包资源 ID 的出厂值（defaultVoiceInput.asr_resource_id）。
 inline constexpr std::wstring_view doubao_default_resource_id = L"volc.seedasr.sauc.duration";
 
+// 腾讯云混元流式识别的官方基地址。宿主和设置页都不能编辑它，签名在每次开始识别时现取。
+inline constexpr std::wstring_view tencent_default_endpoint =
+    L"wss://asr.cloud.tencent.com/asr/v2";
+
+inline wchar_t ascii_fold(wchar_t value) {
+  return value >= L'A' && value <= L'Z'
+             ? static_cast<wchar_t>(value + (L'a' - L'A'))
+             : value;
+}
+
+// 服务 id 与 Server 的 provider_token 一样按大小写不敏感比较：存成 "Tencent" 也走腾讯分支。
+inline bool same_provider_id(std::wstring_view left, std::wstring_view right) {
+  if (left.size() != right.size())
+    return false;
+  for (size_t index = 0; index < left.size(); ++index)
+    if (ascii_fold(left[index]) != ascii_fold(right[index]))
+      return false;
+  return true;
+}
+
+inline bool is_tencent_asr(std::wstring_view provider) {
+  return same_provider_id(provider, L"tencent");
+}
+
+// 腾讯云使用固定地址，设置页不画可编辑的地址；其他服务仍照旧显示。
+inline bool asr_address_editable(std::wstring_view provider) {
+  return !is_tencent_asr(provider);
+}
+
+// 「测试配置」实际发给共享层的地址：腾讯云只用目录里的固定基地址，绝不使用之前保存的其他服务地址。
+inline std::wstring asr_test_endpoint(std::wstring_view provider, std::wstring_view stored,
+                                      std::vector<ProviderDefaults> const &table) {
+  if (is_tencent_asr(provider)) {
+    const auto *defaults = find_defaults(table, provider);
+    return defaults && !defaults->endpoint.empty() ? defaults->endpoint
+                                                   : std::wstring(tencent_default_endpoint);
+  }
+  return provider_setting_value(stored, provider, table, true);
+}
+
 // 「测试豆包识别配置」发出的资源 ID：去掉首尾空白，留空（缺省或用户清空后存下的 ""）时用出厂值，与 Server 录音时的 `doubao_resource_id` 和共享页的 `asrServiceCredentialTestConfig` 一致，免得检查报配置无效、录音却照常进行。
 inline std::wstring doubao_test_resource_id(std::wstring_view stored) {
   const auto trimmed = js_trim(stored);
@@ -108,6 +148,9 @@ inline bool asr_advanced_changed(std::vector<ProviderDefaults> const &table,
   const auto *defaults = find_defaults(table, provider);
   const auto stored_endpoint = js_trim(endpoint);
   const auto stored_resource = js_trim(resource_id);
+  // 腾讯云地址固定，旧服务留下的地址不展开「更多选项」，也不参与运行时。
+  if (is_tencent_asr(provider))
+    return false;
   return (!stored_endpoint.empty() &&
           stored_endpoint != (defaults ? std::wstring_view(defaults->endpoint) : std::wstring_view())) ||
          (provider == L"doubao" && !stored_resource.empty() &&
@@ -146,14 +189,96 @@ inline std::wstring_view doubao_auth_mode(std::wstring_view stored) {
   return stored.empty() ? std::wstring_view(L"api_key") : stored;
 }
 
-// 共享页 voiceAsrTokenLabel。
+// 共享页 voiceAsrTokenLabel。腾讯云的 SecretKey 复用 asr_token/asr_tokens 槽位，但标签必须说清是 SecretKey。
 inline std::wstring_view asr_token_label(std::wstring_view provider, std::wstring_view auth_mode) {
+  if (is_tencent_asr(provider))
+    return L"SecretKey";
   return provider == L"doubao" && auth_mode != L"legacy" ? L"Doubao API Key" : L"识别 API Token";
 }
 
-// 「测试豆包识别配置」「测试语音识别配置」不可用：没有令牌，或豆包旧版鉴权没有 App Key（asrServiceCredentialTestDisabled）。
+// Server 的 provider_token 只接受真正可用的令牌：空值、`<...>` 占位和 `FAKESECRET_` 测试值都不算，
+// 分槽命中后也不再回退平坦值。设置页显示、状态和测试按同一份有效值判断。
+inline bool usable_asr_token(std::wstring_view token) {
+  return !token.empty() &&
+         !(token.size() >= 2 && token.front() == L'<' && token.back() == L'>') &&
+         token.rfind(L"FAKESECRET_", 0) != 0;
+}
+
+struct AsrTokenSlotEntry {
+  std::wstring key;
+  std::wstring value;
+  bool string_value = false;
+};
+
+// Server 的 nlohmann 对象按原始键排序；只留下当前服务的大小写别名，按同一顺序供选择和清理。
+inline std::vector<AsrTokenSlotEntry> ordered_provider_slots(
+    std::wstring_view provider, std::vector<AsrTokenSlotEntry> slots) {
+  slots.erase(std::remove_if(slots.begin(), slots.end(), [provider](AsrTokenSlotEntry const &slot) {
+    return !same_provider_id(slot.key, provider);
+  }), slots.end());
+  std::sort(slots.begin(), slots.end(), [](AsrTokenSlotEntry const &left,
+                                           AsrTokenSlotEntry const &right) {
+    return left.key < right.key;
+  });
+  return slots;
+}
+
+// Server 先按原始键顺序读当前服务的分槽，跳过非字符串；命中第一个字符串后（即使是空串）不再看平坦值。
+// 换一次语音服务就会把当前服务写进分槽（共享层 provider_update），所以每个服务都可能有一格，
+// 设置页显示、状态和「测试」都必须按同一规则取值，否则测试通过而录音用另一份令牌。
+inline std::wstring effective_asr_token(std::wstring_view provider, std::wstring_view flat,
+                                        std::vector<AsrTokenSlotEntry> const &slots) {
+  for (auto const &slot : ordered_provider_slots(provider, slots))
+    if (slot.string_value)
+      return usable_asr_token(slot.value) ? std::wstring(slot.value) : std::wstring();
+  return usable_asr_token(flat) ? std::wstring(flat) : std::wstring();
+}
+
+// 原生语音令牌编辑的写入目标：同时写平坦值和当前服务的规范分槽，并把大小写别名收敛成一个规范键；
+// 空值清空平坦值并删掉全部别名。与 Server 的读取优先级对齐，编辑后不会留下旧的分槽。
+struct AsrTokenEdit {
+  std::wstring flat;
+  std::vector<std::wstring> remove_slots;
+  bool write_slot = false;
+};
+
+inline AsrTokenEdit asr_token_edit(std::wstring_view provider, std::wstring_view value,
+                                   std::vector<AsrTokenSlotEntry> const &slots = {}) {
+  AsrTokenEdit edit;
+  edit.flat = value;
+  if (provider.empty())
+    return edit;
+  const auto ordered = ordered_provider_slots(provider, slots);
+  if (value.empty()) {
+    for (auto const &slot : ordered)
+      edit.remove_slots.push_back(slot.key);
+    return edit;
+  }
+  const std::wstring canonical_key(provider);
+  bool canonical = false;
+  for (auto const &slot : ordered) {
+    if (slot.key == canonical_key) {
+      canonical = true;
+      if (!slot.string_value || slot.value != value)
+        edit.write_slot = true;
+    } else {
+      edit.remove_slots.push_back(slot.key);
+    }
+  }
+  if (!canonical)
+    edit.write_slot = true;
+  return edit;
+}
+
+// 「测试豆包识别配置」「测试语音识别配置」不可用：没有令牌，豆包旧版鉴权没有 App Key，
+// 或腾讯云缺 AppID / SecretID（asrServiceCredentialTestDisabled）。
 inline bool asr_test_disabled(std::wstring_view provider, std::wstring_view auth_mode,
-                              std::wstring_view token, std::wstring_view app_key) {
+                              std::wstring_view token, std::wstring_view app_key,
+                              std::wstring_view tencent_app_id = {},
+                              std::wstring_view tencent_secret_id = {}) {
+  if (is_tencent_asr(provider))
+    return js_trim(token).empty() || js_trim(tencent_app_id).empty() ||
+           js_trim(tencent_secret_id).empty();
   return js_trim(token).empty() ||
          (provider == L"doubao" && auth_mode == L"legacy" && js_trim(app_key).empty());
 }
@@ -165,12 +290,19 @@ inline bool polish_test_disabled(std::wstring_view token) { return js_trim(token
 inline std::wstring_view service_status(std::wstring_view provider, bool service_voice,
                                         bool local_voice, std::wstring_view model_path,
                                         std::wstring_view token, std::wstring_view saved_token,
-                                        std::wstring_view app_key, std::wstring_view auth_mode) {
+                                        std::wstring_view app_key, std::wstring_view auth_mode,
+                                        std::wstring_view tencent_app_id = {},
+                                        std::wstring_view tencent_secret_id = {}) {
   if (local_voice)
     return model_path.empty() ? L"未选模型" : L"已选模型";
   if (!service_voice)
     return {};
   const bool has_token = !js_trim(token).empty() || !js_trim(saved_token).empty();
+  if (is_tencent_asr(provider))
+    return has_token && !js_trim(tencent_app_id).empty() &&
+                   !js_trim(tencent_secret_id).empty()
+               ? L"已填写"
+               : L"未填写";
   if (provider != L"doubao")
     return has_token ? L"已填写" : L"未填写";
   const bool has_app_key = !js_trim(app_key).empty();

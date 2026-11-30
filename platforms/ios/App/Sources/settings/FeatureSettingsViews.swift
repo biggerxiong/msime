@@ -417,7 +417,9 @@ struct ServiceSettingsView: View {
               .foregroundStyle(liveText.isEmpty ? .secondary : .primary)
               .accessibilityIdentifier("voiceLiveText")
           }
-          if recorder.audio != nil && !recorder.isRecording && !recognizesLive {
+          // 腾讯云只有流式接口，失败后不能把整段录音再“发送录音并识别”一次。
+          if recorder.audio != nil && !recorder.isRecording && !recognizesLive
+              && configuration.voiceProvider != .tencent {
             Text(recognizesOnDevice ? "录音已保留在本机，可以重新识别。" : "录音已准备好，尚未上传。")
             Button(busy ? "正在识别…" : recognizesOnDevice ? "重新识别录音" : "发送录音并识别") { send() }.disabled(busy)
             Button("删除录音", role: .destructive) { recorder.discard() }.disabled(busy)
@@ -482,6 +484,8 @@ struct ServiceSettingsView: View {
           ? "录音只在本机识别，不会上传。离开页面会清除本地录音。"
           : configuration.voiceProvider == .system
           ? "录音交给 iOS 的语音识别；设备支持当前语言的本机识别时不离开设备，否则按系统设置由 Apple 处理。离开页面会清除本地录音。"
+          : configuration.voiceProvider == .tencent
+          ? "录音在说话时流式发送到腾讯云语音识别，结束即释放，不保留在页面。"
           : "仅在点击发送时，将本次录音发送到你配置的服务。离开页面会清除本地录音。")
       }
     }
@@ -600,6 +604,7 @@ struct ServiceSettingsView: View {
     case .local: "本地模型边说边显示文字；选“普通话 + 英语”时由模型判断语言。"
     case .system: "系统语音识别按这里的语言识别；选“普通话 + 英语”时用 iPhone 的首选语言。"
     case .doubao: "豆包自动判断语言。边说边识别时结果随说随显示，关掉则说完再上传。"
+    case .tencent: "腾讯云自动判断语言，边说边显示识别结果。"
     case .siliconFlow: "当前服务自动判断语言。"
     case let provider where provider.usesChatAudio: "当前服务自动判断语言。"
     default: "识别语言随录音一起发送；选“普通话 + 英语”时由服务判断。"
@@ -745,21 +750,47 @@ struct ServiceSettingsView: View {
 
   private var configurationSection: some View {
       Section {
+        if kind == .voice && configuration.voiceProvider == .tencent {
+          VStack(alignment: .leading, spacing: 8) {
+            Text("AppID").font(.caption).foregroundStyle(.secondary)
+            TextField("数字 AppID", text: $configuration.tencentAppID)
+              .keyboardType(.numberPad).textInputAutocapitalization(.never).autocorrectionDisabled()
+              .accessibilityIdentifier("tencentAppID")
+            Text("SecretID").font(.caption).foregroundStyle(.secondary)
+            TextField("访问密钥 ID", text: $configuration.tencentSecretID)
+              .textInputAutocapitalization(.never).autocorrectionDisabled()
+              .accessibilityIdentifier("tencentSecretID")
+          }.padding(.vertical, 4)
+        }
         VStack(alignment: .leading, spacing: 8) {
           Text("接口地址").font(.caption).foregroundStyle(.secondary)
-          TextField(kind.example, text: $configuration.endpoint)
-          .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-          .accessibilityLabel("API 接口地址").accessibilityIdentifier("serviceEndpoint")
-          .disabled(kind == .ai ? configuration.provider != .custom : configuration.voiceProvider != .custom)
+          if kind == .voice && configuration.voiceProvider == .tencent {
+            // 腾讯云只能连官方基地址；签名地址每次开始识别时现取，这里不提供编辑。
+            Text(VoiceProviderPreset.tencentEndpoint)
+              .font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+              .accessibilityLabel("腾讯云固定接口地址").accessibilityIdentifier("serviceEndpoint")
+          } else {
+            TextField(kind.example, text: $configuration.endpoint)
+              .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+              .accessibilityLabel("API 接口地址").accessibilityIdentifier("serviceEndpoint")
+              .disabled(kind == .ai ? configuration.provider != .custom : configuration.voiceProvider != .custom)
+          }
         }.padding(.vertical, 4)
         VStack(alignment: .leading, spacing: 8) {
-          Label("API Key", systemImage: "key.horizontal").font(.caption).foregroundStyle(.secondary)
+          Label(kind == .voice && configuration.voiceProvider == .tencent ? "SecretKey" : "API Key",
+                systemImage: "key.horizontal").font(.caption).foregroundStyle(.secondary)
           SecureField("留空保留已保存密钥", text: Binding(get: { token }, set: { value in
             token = value; fetchedModels = nil; modelStatus = ""
           }))
           .textInputAutocapitalization(.never).autocorrectionDisabled()
           .accessibilityIdentifier("serviceToken")
         }.padding(.vertical, 4)
+        if kind == .voice && configuration.voiceProvider == .tencent {
+          Toggle("ITN", isOn: $configuration.doubaoEnableITN)
+            .accessibilityIdentifier("tencentEnableITN")
+          Toggle("句末标点", isOn: $configuration.doubaoEnablePunctuation)
+            .accessibilityIdentifier("tencentEnablePunctuation")
+        }
         if kind == .voice && configuration.voiceProvider == .doubao {
           VStack(alignment: .leading, spacing: 8) {
             Text("Doubao App Key").font(.caption).foregroundStyle(.secondary)
@@ -793,7 +824,8 @@ struct ServiceSettingsView: View {
             if fetchingModels { ProgressView() }
           }
         }
-        .disabled(kind == .voice && configuration.voiceProvider == .doubao)
+        .disabled(kind == .voice
+          && (configuration.voiceProvider == .doubao || configuration.voiceProvider == .tencent))
         .accessibilityIdentifier("fetchServiceModels")
         Button { testConnection() } label: {
           HStack {
@@ -821,9 +853,13 @@ struct ServiceSettingsView: View {
           .accessibilityIdentifier("saveServiceConfiguration")
         Button("删除此服务的密钥", role: .destructive) {
           do {
-            let url = try configuration.validatedURL(
-              allowWebSocket: kind == .voice && configuration.voiceProvider == .doubao, allowsLocalHTTP: kind == .ai)
-            try ServiceTokenStore.write("", kind: kind, url: url)
+            if kind == .voice && configuration.voiceProvider == .tencent {
+              try ServiceTokenStore.writeTencentVoice("")
+            } else {
+              let url = try configuration.validatedURL(
+                allowWebSocket: kind == .voice && configuration.voiceProvider == .doubao, allowsLocalHTTP: kind == .ai)
+              try ServiceTokenStore.write("", kind: kind, url: url)
+            }
             if kind == .ai { try KeyboardAIService.disable(); keyboardAIEnabled = false; publishAICandidates() }
             if kind == .voice { KeyboardVoicePublisher.refresh(settings: voiceSettings) }
             token = ""
@@ -833,7 +869,11 @@ struct ServiceSettingsView: View {
           } catch { status = error.localizedDescription }
         }
       } header: {
-        DesignSectionHeader(subject: "连接配置", info: "填写完整接口地址。密钥保存在本机钥匙串，按服务地址分别保存。") { Text("连接配置") }
+        DesignSectionHeader(
+          subject: "连接配置",
+          info: kind == .voice && configuration.voiceProvider == .tencent
+            ? "AppID、SecretID 与 SecretKey 来自腾讯云控制台；SecretKey 保存在本机钥匙串，不写入可同步的设置。"
+            : "填写完整接口地址。密钥保存在本机钥匙串，按服务地址分别保存。") { Text("连接配置") }
       }
       .disabled(busy || recorder.isRecording)
 
@@ -870,6 +910,10 @@ struct ServiceSettingsView: View {
       modelStatus = "豆包语音模型由当前接口固定提供。"
       return
     }
+    if kind == .voice && configuration.voiceProvider == .tencent {
+      modelStatus = "腾讯云语音识别的模型由固定接口提供，不需要获取模型列表。"
+      return
+    }
     let config = configuration
     do {
       let url = try config.validatedURL(requiresModel: false, allowsLocalHTTP: kind == .ai)
@@ -898,11 +942,20 @@ struct ServiceSettingsView: View {
     guard request.isVisible, !busy else { return }
     let config = configuration
     let doubao = kind == .voice && config.voiceProvider == .doubao
+    let tencent = kind == .voice && config.voiceProvider == .tencent
     do {
-      let url = try config.validatedURL(requiresModel: !doubao, allowWebSocket: doubao, allowsLocalHTTP: kind == .ai)
       let enteredKey = token.trimmingCharacters(in: .whitespacesAndNewlines)
-      let key = try enteredKey.isEmpty ? ServiceTokenStore.read(kind, url: url) : enteredKey
-      guard !key.isEmpty else { modelStatus = "请先填写 API Key，或使用已保存的密钥。"; return }
+      let key: String
+      if tencent {
+        key = try enteredKey.isEmpty ? ServiceTokenStore.readTencentVoice() : enteredKey
+      } else {
+        let url = try config.validatedURL(requiresModel: !doubao, allowWebSocket: doubao, allowsLocalHTTP: kind == .ai)
+        key = try enteredKey.isEmpty ? ServiceTokenStore.read(kind, url: url) : enteredKey
+      }
+      guard !key.isEmpty else {
+        modelStatus = tencent ? "请先填写 SecretKey，或使用已保存的密钥。" : "请先填写 API Key，或使用已保存的密钥。"
+        return
+      }
       UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
       let client = doubao ? DoubaoVoiceClient(
         transport: DoubaoWebSocketTransport(),
@@ -916,7 +969,7 @@ struct ServiceSettingsView: View {
         defer { if request.isCurrent(id) { testingConnection = false } }
         try await CustomServiceClient.test(kind: kind, configuration: config, token: key, doubaoClient: client)
         try request.checkCurrent(id)
-        modelStatus = "连接成功，API Key 和模型配置有效。"
+        modelStatus = tencent ? "连接成功，腾讯云语音识别凭据有效。" : "连接成功，API Key 和模型配置有效。"
       }
     } catch { modelStatus = error.localizedDescription }
   }
@@ -950,6 +1003,10 @@ struct ServiceSettingsView: View {
   }
   @MainActor private func send() {
     guard request.isVisible, !busy else { return }
+    if kind == .voice && configuration.voiceProvider == .tencent {
+      status = "腾讯云语音识别只支持边说边识别，不能上传整段录音。"
+      return
+    }
     if recognizesOnDevice {
       // A recording whose on-device pass failed is recognized again from the saved audio.
       guard let pcm = recorder.pcmAudio, save() else { return }
@@ -1056,21 +1113,27 @@ struct ServiceSettingsView: View {
     TypingStatisticsExtras.recordVoice(milliseconds: milliseconds)
   }
 
-  /// Doubao with 边说边识别 on, the only provider that can take audio before the recording ends.
+  /// Doubao with 边说边识别 on, and Tencent, which only has a streaming interface and ignores the old Doubao switch.
   private var streamsLive: Bool {
-    kind == .voice && configuration.voiceProvider == .doubao && voiceSettings.streamLive
+    kind == .voice
+      && (configuration.voiceProvider == .tencent
+        || (configuration.voiceProvider == .doubao && voiceSettings.streamLive))
   }
 
-  /// Recognizes while the user is still speaking. A failed request leaves the recording in place once it stops, so it can still be sent the ordinary way.
+  /// Recognizes while the user is still speaking. A Doubao failure leaves the recording in place so it can still be sent the ordinary way; Tencent has no upload path, so its failure stops and discards that recording.
   @MainActor private func recognizeLive(_ pcm: AsyncStream<Data>) {
     guard request.isVisible else { return }
     let config = configuration
+    let provider = config.voiceProvider
     let polish = voiceSettings.polishEnabled ? voiceSettings : nil
     voiceGeneration &+= 1
     let generation = voiceGeneration
-    let client = DoubaoVoiceClient(transport: DoubaoWebSocketTransport(), codec: DoubaoHostFrameCodec.make(
-      enableITN: config.doubaoEnableITN, punctuation: config.doubaoEnablePunctuation,
-      DDC: config.doubaoEnableDDC, boostingTable: config.doubaoBoostingTableID))
+    let doubaoClient: DoubaoVoiceClient? = provider == .doubao
+      ? DoubaoVoiceClient(transport: DoubaoWebSocketTransport(), codec: DoubaoHostFrameCodec.make(
+          enableITN: config.doubaoEnableITN, punctuation: config.doubaoEnablePunctuation,
+          DDC: config.doubaoEnableDDC, boostingTable: config.doubaoBoostingTableID))
+      : nil
+    let tencentClient = provider == .tencent ? TencentVoiceClient() : nil
     let id = request.begin()
     output = ""
     transcript = ""
@@ -1086,12 +1149,23 @@ struct ServiceSettingsView: View {
         }
       }
       do {
-        let url = try config.validatedURL(requiresModel: false, allowWebSocket: true)
-        let token = try ServiceTokenStore.read(.voice, url: url)
-        let result = try await CustomServiceClient.streamDoubao(
-          configuration: config, token: token, generation: generation, client: client, pcm: pcm
-        ) { text in
-          Task { @MainActor in if request.isCurrent(id) && recognizesLive { liveText = text } }
+        let result: String
+        if provider == .tencent {
+          let token = try ServiceTokenStore.readTencentVoice()
+          result = try await CustomServiceClient.streamTencent(
+            configuration: config, token: token, client: tencentClient, pcm: pcm
+          ) { text in
+            Task { @MainActor in if request.isCurrent(id) && recognizesLive { liveText = text } }
+          }
+        } else {
+          guard let doubaoClient else { throw ServiceFailure(message: "豆包语音需要原生 host codec。") }
+          let url = try config.validatedURL(requiresModel: false, allowWebSocket: true)
+          let token = try ServiceTokenStore.read(.voice, url: url)
+          result = try await CustomServiceClient.streamDoubao(
+            configuration: config, token: token, generation: generation, client: doubaoClient, pcm: pcm
+          ) { text in
+            Task { @MainActor in if request.isCurrent(id) && recognizesLive { liveText = text } }
+          }
         }
         try request.checkCurrent(id)
         recognizesLive = false
@@ -1104,7 +1178,15 @@ struct ServiceSettingsView: View {
       } catch is CancellationError {
         if request.isCurrent(id) { status = "已取消" }
       } catch {
-        if request.isCurrent(id) && !Task.isCancelled { status = "实时识别失败，可停止录音后改为发送录音：\(error.localizedDescription)" }
+        guard request.isCurrent(id), !Task.isCancelled else { return }
+        if provider == .tencent {
+          // 网络中断就结束并丢弃这次录音；腾讯云没有整段上传的退路，不能重复提交。
+          if recorder.isRecording { recorder.stop() }
+          recorder.discard()
+          status = "实时识别失败：\(error.localizedDescription)"
+        } else {
+          status = "实时识别失败，可停止录音后改为发送录音：\(error.localizedDescription)"
+        }
       }
     }
   }
