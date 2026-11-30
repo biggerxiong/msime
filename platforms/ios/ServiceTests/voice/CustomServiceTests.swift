@@ -895,6 +895,52 @@ final class CustomServiceTests: XCTestCase {
                                 "第二帧要等上一帧实际发送后约 200ms，不能突发补发")
   }
 
+  /// 发送耗时不能逐帧累积：锚应发时刻时 4 帧约 600 ms，锚完成时刻则是约 1050 ms。
+  func testTencentPacingDoesNotAccumulateSendLatency() async throws {
+    let transport = TencentFixtureTransport()
+    transport.responses = ["final"]
+    transport.binarySendDelayMillis = 150
+    let codec = TencentFixtureCodec()
+    let (pcm, continuation) = AsyncStream<Data>.makeStream()
+    for _ in 0..<4 {
+      continuation.yield(Data(repeating: 0x2A, count: 6_400))
+    }
+    continuation.finish()
+    _ = try await TencentVoiceClient(transport: transport, codec: codec)
+      .transcribeLive(configuration: tencentConfiguration(), secretKey: "fixture-key", pcm: pcm) { _ in }
+    let times = transport.sentTimes
+    XCTAssertEqual(times.count, 4)
+    let span = times[3].timeIntervalSince(times[0])
+    XCTAssertLessThan(span, 0.85, "发送耗时不能逐帧累积（旧实现约 1.05 s，新实现约 0.6 s）")
+    XCTAssertGreaterThan(span, 0.45, "仍要按约 200ms 一帧排期")
+  }
+
+  /// 单帧发送卡住时由 send 超时取消连接并报超时，不能一直停在“正在识别”。
+  func testTencentStalledBinarySendTimesOut() async throws {
+    let transport = TencentFixtureTransport()
+    transport.blockBinarySend = true
+    let codec = TencentFixtureCodec()
+    let (pcm, continuation) = AsyncStream<Data>.makeStream()
+    continuation.yield(Data(repeating: 0x2A, count: 6_400))
+    continuation.finish()
+    let started = Date()
+    do {
+      _ = try await TencentVoiceClient(
+        transport: transport, codec: codec,
+        timeouts: .init(start: .milliseconds(100), handshake: .milliseconds(100),
+                        send: .milliseconds(50), finalResult: .milliseconds(100))
+      ).transcribeLive(configuration: tencentConfiguration(), secretKey: "fixture-key", pcm: pcm) { _ in }
+      XCTFail("发送卡住却提交了结果")
+    } catch let error as TencentVoiceError {
+      XCTAssertEqual(error, .timeout)
+    } catch {
+      XCTFail("错误类型不对：\(error)")
+    }
+    XCTAssertLessThan(Date().timeIntervalSince(started), 1.0, "超时后要立刻收尾")
+    XCTAssertGreaterThan(transport.cancelCount, 0, "超时要取消传输，让阻塞的发送返回")
+    XCTAssertEqual(transport.finishCount, 0)
+  }
+
   func testTencentCredentialsStayOutOfCodableConfigurationAndOtherProviders() throws {
     var configuration = tencentConfiguration()
     configuration.tencentAppID = "1259220000"
@@ -1313,6 +1359,10 @@ private final class TencentFixtureTransport: TencentVoiceTransport, @unchecked S
   var blockEndSend = false
   var stallHandshake = false
   var stallWhenNoResponses = false
+  /// 模拟慢网：每帧二进制发送先等这么久，用来区分「锚应发时刻」与「锚完成时刻」。
+  var binarySendDelayMillis: UInt64 = 0
+  /// 模拟黑洞连接：二进制发送卡在 continuation 上，只有产品层 cancel() 能放开。
+  var blockBinarySend = false
 
   private enum EndSendDecision {
     case wait, cancelled, release(TencentVoiceError?)
@@ -1321,6 +1371,7 @@ private final class TencentFixtureTransport: TencentVoiceTransport, @unchecked S
   private let lock = NSLock()
   private var endContinuation: CheckedContinuation<Void, Error>?
   private var receiveContinuation: CheckedContinuation<Void, Error>?
+  private var binaryContinuation: CheckedContinuation<Void, Error>?
   private var releaseRequested = false
   private var releaseError: TencentVoiceError?
   private var cancelled = false
@@ -1337,10 +1388,25 @@ private final class TencentFixtureTransport: TencentVoiceTransport, @unchecked S
   func start(endpoint: URL) async throws {}
 
   func send(binary frame: Data) async throws {
-    lock.withLock {
+    let block = lock.withLock { () -> Bool in
       if !handshakeDelivered { binaryBeforeHandshake = true }
       sentFrameSizes.append(frame.count)
       sentTimes.append(Date())
+      return blockBinarySend
+    }
+    if block {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        let alreadyCancelled = lock.withLock { () -> Bool in
+          if cancelled { return true }
+          binaryContinuation = continuation
+          return false
+        }
+        if alreadyCancelled { continuation.resume(throwing: CancellationError()) }
+      }
+      return
+    }
+    if binarySendDelayMillis > 0 {
+      try await Task.sleep(for: .milliseconds(binarySendDelayMillis))
     }
   }
 
@@ -1425,17 +1491,22 @@ private final class TencentFixtureTransport: TencentVoiceTransport, @unchecked S
   }
 
   func cancel() {
-    let (endWaiting, receiveWaiting) = lock.withLock { () -> (CheckedContinuation<Void, Error>?, CheckedContinuation<Void, Error>?) in
+    let (endWaiting, receiveWaiting, binaryWaiting) = lock.withLock {
+      () -> (CheckedContinuation<Void, Error>?, CheckedContinuation<Void, Error>?,
+             CheckedContinuation<Void, Error>?) in
       cancelled = true
       cancelCount += 1
       let end = endContinuation
       let receive = receiveContinuation
+      let binary = binaryContinuation
       endContinuation = nil
       receiveContinuation = nil
-      return (end, receive)
+      binaryContinuation = nil
+      return (end, receive, binary)
     }
     endWaiting?.resume(throwing: CancellationError())
     receiveWaiting?.resume(throwing: CancellationError())
+    binaryWaiting?.resume(throwing: CancellationError())
   }
 
   func releaseEndSend(throwing error: TencentVoiceError? = nil) {

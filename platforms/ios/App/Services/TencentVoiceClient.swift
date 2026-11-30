@@ -153,7 +153,7 @@ private final class TencentStreamState: @unchecked Sendable {
 struct TencentVoiceTimeouts: Sendable {
   var start: Duration = .seconds(10)
   var handshake: Duration = .seconds(5)
-  /// 单帧发送上限：慢网或黑洞连接不能让语音页永远停在“正在识别”。
+  /// 单帧 PCM 发送上限：慢网或黑洞连接不能让语音页一直停在“正在识别”。
   var send: Duration = .seconds(30)
   var finalResult: Duration = .seconds(15)
 }
@@ -322,11 +322,10 @@ final class TencentVoiceClient: @unchecked Sendable {
     }
     try Task.checkCancellation()
     // 标记和定时器与“开始发送 end”同一刻：服务端可能在 `send` 返回前就回 final，但发送失败仍让整次失败。
+    // end 帧卡住由 finalResult 看门狗收尾，这里不再叠一层 send 超时。
     state.markEndSent()
     startFinalWatchdog(state: state, timeout: timeouts.finalResult)
-    try await withTimeout(timeouts.send, state: state) {
-      try await self.transport.send(text: Self.endFrame)
-    }
+    try await transport.send(text: Self.endFrame)
   }
 
   /// 发送一帧并返回下一帧的应发时刻。`scheduledAt` 是上一帧的应发时刻，不是完成时刻。
