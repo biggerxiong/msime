@@ -554,7 +554,7 @@ class TencentConfigTest(unittest.TestCase):
                 self.assertIn("ignoring invalid Tencent ASR entry", buffer.getvalue())
         for key, value in (("app_id", "AKID1259220000"), ("app_id", "1259 220000"),
                            ("secret_id", "bad/value"), ("token", "synthetic\x01key"),
-                           ("model", "bad model")):
+                           ("model", "bad model"), ("token", 123), ("app_id", ["1259220000"])):
             with self.subTest(key=key):
                 document = self.configuration()
                 document["asr_profiles"]["tencent"][key] = value
@@ -563,6 +563,22 @@ class TencentConfigTest(unittest.TestCase):
                     loaded = voice.load_config(self.write(document))
                 self.assertNotIn("tencent", loaded["asr_profiles"])
                 self.assertIn("ignoring invalid Tencent ASR entry", buffer.getvalue())
+
+    def test_tencent_fields_use_the_rust_trim_set(self):
+        # 共享 Rust 的 str::trim 会裁 U+0085/U+00A0 等 Unicode 空白；运行期必须用同一集合，
+        # 否则 Tauri 状态校验说有效、语音服务却丢掉条目。
+        document = self.configuration()
+        entry = document["asr_profiles"]["tencent"]
+        entry["app_id"] = "\u00851259220000\u00a0"
+        entry["secret_id"] = "\u3000AKIDsyntheticSecretId\u3000"
+        entry["token"] = "\u0085syntheticSecretKey\u00a0"
+        entry["model"] = "\u3000Hy-ASR-3.0-preview\u0085"
+        loaded = voice.load_config(self.write(document))
+        trimmed = loaded["asr_profiles"]["tencent"]
+        self.assertEqual(trimmed["app_id"], "1259220000")
+        self.assertEqual(trimmed["secret_id"], "AKIDsyntheticSecretId")
+        self.assertEqual(trimmed["token"], "syntheticSecretKey")
+        self.assertEqual(trimmed["model"], "Hy-ASR-3.0-preview")
 
     def test_invalid_tencent_default_entry_keeps_polish_and_other_profiles(self):
         document = self.configuration()

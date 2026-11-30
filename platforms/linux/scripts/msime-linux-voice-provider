@@ -1356,6 +1356,22 @@ def load_config(path):
         if name == "asr" and entry["provider"] == LOCAL_PROVIDER:
             # Nothing to authenticate and no endpoint: the model comes with each request.
             continue
+        # 腾讯条目复用 asr_token 放 SecretKey，另外校验 AppID、SecretID 和官方基地址；
+        # 这些字段只留在所有者专用的私有文件里，socket 选项不能改写。放在通用检查之前，
+        # 任何字段（包括类型写成数字/布尔的）出错都只丢这一条，不让整个语音服务停摆。
+        tencent = name == "asr" and entry["provider"] == "tencent"
+        if tencent:
+            try:
+                msime_voice_tencent.normalize_private_entry(entry)
+            except ValueError:
+                if profile is None:
+                    config[name] = None
+                else:
+                    config[name + "_profiles"].pop(profile, None)
+                print("msime-linux-voice-provider: ignoring invalid Tencent ASR entry "
+                      "(check app_id, secret_id, token, endpoint and model)", file=sys.stderr, flush=True)
+                continue
+            continue
         if any(not isinstance(entry.get(k), str) or not entry[k].strip() for k in ("provider", "token")):
             raise ValueError()
         if entry["provider"] not in (ASR_PROVIDERS if name == "asr" else POLISH_PROVIDERS):
@@ -1376,22 +1392,6 @@ def load_config(path):
             entry["model"] = DEFAULT_MODELS[name][entry["provider"]]
         else:
             entry["model"] = model
-        # 腾讯条目复用 asr_token 放 SecretKey，另外校验 AppID、SecretID 和官方基地址；
-        # 这些字段只留在所有者专用的私有文件里，socket 选项不能改写。
-        tencent = name == "asr" and entry["provider"] == "tencent"
-        if tencent:
-            try:
-                msime_voice_tencent.normalize_private_entry(entry)
-            except ValueError:
-                # 私有文件是手写的；一个字符写错不能让本地识别、豆包、润色一起停摆。
-                # 只丢掉这一条腾讯配置，录音时按「条目不存在」给出通用失败，日志里说明原因。
-                if profile is None:
-                    config[name] = None
-                else:
-                    config[name + "_profiles"].pop(profile, None)
-                print("msime-linux-voice-provider: ignoring invalid Tencent ASR entry "
-                      "(check app_id, secret_id, token, endpoint and model)", file=sys.stderr, flush=True)
-                continue
         # 绑在火山方舟下线模型上的润色凭据照偏好读出时的同一张表换成接替模型，matching 才对得上，请求也发接替模型。文件不改写。
         if name == "polish" and entry["provider"] == "volcengine":
             entry["model"] = (volcengine_successor_model(
@@ -1418,18 +1418,13 @@ def load_config(path):
                 raise ValueError()
         elif not isinstance(entry.get("model"), str) or not entry["model"].strip():
             raise ValueError()
-        # Match the shared Windows/client credential policy for pasted tokens:
-        # normalize only surrounding whitespace before validation and transport.
-        # 腾讯的 token 已由 normalize_private_entry 按共享 valid_tencent_secret_key 校验
-        # （ASCII、有界、单行、非掩码占位），这里不再套通用 Token 的可见字符白名单。
+        # 与共享 Windows/client 的凭据政策一致：先只裁剪首尾空白，再按可见 ASCII 校验。
         token = entry["token"].strip(" \t\r\n")
         entry["token"] = token
-        if tencent:
-            pass
-        elif token.startswith(("<", "FAKESECRET_")) or any(ord(c) < 33 or ord(c) > 126 for c in token):
+        if token.startswith(("<", "FAKESECRET_")) or any(ord(c) < 33 or ord(c) > 126 for c in token):
             raise ValueError()
         url = urllib.parse.urlsplit(entry["endpoint"])
-        if url.scheme != ("wss" if doubao or tencent else "https") or not url.hostname or url.username or url.password or url.fragment:
+        if url.scheme != ("wss" if doubao else "https") or not url.hostname or url.username or url.password or url.fragment:
             raise ValueError()
     return config
 

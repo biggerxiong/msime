@@ -39,6 +39,17 @@ BACKLOG_TIMEOUT = 15
 # 一块 6400 字节裸 PCM 对应的音频时长（16 kHz 单声道 16 位）。
 CHUNK_SECONDS = CHUNK_BYTES / (16000 * 2)
 
+# 与 Rust `str::trim` 相同的 Unicode White_Space 集合；只用 ASCII 空白会让带 U+0085/U+00A0
+# 等边缘空白的凭据在共享校验里合法、在运行期被当成非法。
+RUST_WHITESPACE = ("\t\n\x0b\x0c\r \x85\xa0\u1680" +
+                   "".join(chr(code) for code in range(0x2000, 0x200B)) +
+                   "\u2028\u2029\u202f\u205f\u3000")
+
+
+def rust_trim(value):
+    """按 Rust `str::trim` 的字符集合裁剪首尾空白。"""
+    return value.strip(RUST_WHITESPACE)
+
 
 def next_send_time(scheduled, completed, duration=CHUNK_SECONDS):
     """一包发送完成后的下一包应发时刻。
@@ -104,7 +115,7 @@ def normalize_private_entry(entry):
     endpoint = entry.get("endpoint", DEFAULT_ENDPOINT)
     if not isinstance(endpoint, str):
         raise ValueError("invalid Tencent ASR configuration")
-    endpoint = endpoint.strip(" \t\r\n")
+    endpoint = rust_trim(endpoint)
     # Rust 的签名器只接受空地址或官方基地址，末尾斜杠等价；这里一并固定成无斜杠的官方值。
     if endpoint not in ("", DEFAULT_ENDPOINT, DEFAULT_ENDPOINT + "/"):
         raise ValueError("invalid Tencent ASR configuration")
@@ -115,9 +126,9 @@ def normalize_private_entry(entry):
     token = entry.get("token")
     if not isinstance(app_id, str) or not isinstance(secret_id, str) or not isinstance(token, str):
         raise ValueError("invalid Tencent ASR configuration")
-    app_id = app_id.strip(" \t\r\n")
-    secret_id = secret_id.strip(" \t\r\n")
-    token = token.strip(" \t\r\n")
+    app_id = rust_trim(app_id)
+    secret_id = rust_trim(secret_id)
+    token = rust_trim(token)
     if not valid_app_id(app_id) or not valid_secret_id(secret_id):
         raise ValueError("invalid Tencent ASR configuration")
     if (not _ascii_visible(token, 8192) or token.startswith("<")
@@ -127,7 +138,7 @@ def normalize_private_entry(entry):
     model = entry.get("model", "")
     if not isinstance(model, str):
         raise ValueError("invalid Tencent ASR configuration")
-    model = model.strip(" \t\r\n") or DEFAULT_MODEL
+    model = rust_trim(model) or DEFAULT_MODEL
     if not valid_model(model):
         raise ValueError("invalid Tencent ASR configuration")
     entry["app_id"] = app_id

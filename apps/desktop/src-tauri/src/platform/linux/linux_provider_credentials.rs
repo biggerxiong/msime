@@ -311,6 +311,11 @@ fn trim_pasted(value: &str) -> &str {
     value.trim_matches([' ', '\t', '\r', '\n'])
 }
 
+/// 腾讯条目的裁剪与共享 Rust、Python 运行期一致：Unicode White_Space，而不是只有 ASCII 空白。
+fn trim_tencent(value: &str) -> &str {
+    value.trim()
+}
+
 /// A secret as the provider accepts it: printable ASCII, and not an obvious placeholder.
 fn valid_secret(value: &str) -> bool {
     !value.is_empty()
@@ -584,23 +589,23 @@ fn validate_tencent_entry(entry: &Map<String, Value>) -> Result<(), CredentialEr
             return Err(CredentialError::Existing);
         }
     }
-    let app_id = trim_pasted(entry_text(entry, "app_id"));
+    let app_id = trim_tencent(entry_text(entry, "app_id"));
     if !msime_client_core::preferences::valid_tencent_app_id(app_id, false) {
         return Err(CredentialError::InvalidSecret);
     }
-    let secret_id = trim_pasted(entry_text(entry, "secret_id"));
+    let secret_id = trim_tencent(entry_text(entry, "secret_id"));
     if !msime_client_core::preferences::valid_tencent_secret_id(secret_id, false) {
         return Err(CredentialError::InvalidSecret);
     }
-    let endpoint = trim_pasted(entry_text(entry, "endpoint"));
+    let endpoint = trim_tencent(entry_text(entry, "endpoint"));
     if !valid_tencent_endpoint(endpoint) {
         return Err(CredentialError::InvalidEndpoint);
     }
-    let model = trim_pasted(entry_text(entry, "model"));
+    let model = trim_tencent(entry_text(entry, "model"));
     if !valid_model(model) {
         return Err(CredentialError::InvalidModel);
     }
-    let token = trim_pasted(entry_text(entry, "token"));
+    let token = trim_tencent(entry_text(entry, "token"));
     // 与 Python 私有配置同义：SecretKey 要是可见 ASCII，且同样拒绝 `FAKESECRET_` 和掩码占位。
     if !valid_secret_key(token) || !valid_secret(token) {
         return Err(CredentialError::InvalidToken);
@@ -1759,6 +1764,13 @@ mod tests {
         let mut entry = tencent_voice_entry();
         entry["endpoint"] = Value::String(DEFAULT_ENDPOINT.into());
         entry["model"] = Value::String(String::new());
+        assert_eq!(validate_tencent_entry(&entry), Ok(()));
+        // 边缘是 Unicode 空白（Python 运行期也会裁掉）时，校验与运行期一致地接受。
+        let mut entry = tencent_voice_entry();
+        entry["app_id"] = Value::String("\u{85}1259220000\u{a0}".into());
+        entry["secret_id"] = Value::String("\u{3000}AKIDsyntheticSecretId\u{3000}".into());
+        entry["token"] = Value::String("\u{85}syntheticSecretKey\u{a0}".into());
+        entry["model"] = Value::String("\u{3000}Hy-ASR-3.0-preview\u{85}".into());
         assert_eq!(validate_tencent_entry(&entry), Ok(()));
     }
 
