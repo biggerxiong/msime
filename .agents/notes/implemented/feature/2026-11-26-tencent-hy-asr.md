@@ -140,3 +140,22 @@ review 发现两处未编译/未运行范围里的确定问题，以及一处鸿
 本轮验证：Harmony `tsc` + 68 个 TS 测试全过（含新增的节拍与外链用例）、`test-harmony-arkts-subset.py` 74 个宿主源通过、Windows 便携测试 160 项通过（含新增的就地校验断言）、Win7 兼容设置同源源码 MinGW 语法检查通过、`cargo fmt --check` 与 `export_voice_provider_catalog -- --check` 通过。仍未验证：Linux `cargo test -p msime-desktop` 与 ctest 容器、WinUI MSVC 编译、HAP、真实腾讯云账号与麦克风、六端装机与界面截图。
 
 第二轮 review 补充：节拍修复只保证「平均 1 倍速」，不等于慢网络也能用——单包 `socket.send` 耗时稳定在 200 ms 以内、握手不超过约 10 秒时才不会撞上 10 秒本机队列上限；单包超过约 250 ms 或反复卡顿仍会以「音频队列已满（错误码 10）」结束，这类失败文案像服务端错误，已记为已知边界。握手期间积累的音频在 1 倍速下不会排空（最多被 10 秒上限兜住），识别结果会永久滞后握手时长。这些都需要在真实账号下按长录音验收后再决定是否调整上限或失败文案。
+
+## 第五轮（合并前独立 review 修复）
+
+独立 review 发现两处确定会让 PR 门禁变红的缺陷，以及节拍、校验、文档等跨平台不一致。本轮修复：
+
+- **macOS 测试目标**：`voice-provider-options-test` 经 `TencentVoiceCatalog.h` 引用 `msime_client.h`，却没有 host-api include 目录，CMake 全量构建会失败。给该目标补 `target_include_directories(... ../../crates/host-api/include)`。
+- **Windows 兼容设置 CTest**：`windows7-voice` 对未显示的窗口断言 `IsWindowVisible`，而 `create()` 不显示窗口（只有 `run()` 显示）。测试先 `ShowWindow(SW_SHOWNOACTIVATE)`；腾讯两行的可见性与收起后行位移断言才真正生效。
+- **发送节拍统一**：鸿蒙、macOS 已锚应发时刻，Android、Windows、Linux、iOS 仍按完成时刻起算，长录音会积压（Android 的 AudioRecord 缓冲丢音、其余撞 10 秒队列）。四处改成应发时刻 + 落后一包内追平/超过一包重排；新增 Android `TencentAsrPacer`、Windows `VoiceSendPacing.h`、Linux `next_send_time()`、iOS `send(...scheduledAt:state:)`，各加纯逻辑测试；iOS 另补单帧发送超时。
+- **iOS 校验**：保存腾讯配置时补模型名校验（与共享 `valid_tencent_model` 同规则）；trim 改用 Rust 的 Unicode White_Space 集合（Foundation 的 `whitespacesAndNewlines` 多含 U+200B），保存前归一化，避免「保存成功、签名永远失败」。
+- **macOS**：模型规则改为共享规则；trim 同上；关闭窗口时提交校验通过的未保存编辑（不静默丢凭据），校验失败留在窗口；发送背压单独报「网络发送过慢」；腾讯请求读超时放宽到覆盖 300 秒录音，静音不再按 30 秒断线（握手和收尾各有期限）。
+- **共享 Rust**：空文本的 `slice_type=2` 稳态帧不再抹掉已定稿句；腾讯四项校验只在选中腾讯时执行，别的宿主留下的坏值不会让整份偏好读写失败；补测试。
+- **Linux**：私有文件里腾讯条目写错只记一行 `ignoring invalid Tencent ASR entry` 并忽略该条，不再让服务以状态 2 退出；README 改成设置页不展示腾讯条目、状态看服务日志；发送节拍锚应发时刻，测试补纯函数用例。腾讯条目仍复用自己的凭据校验，不再套通用 Token 的可见字符白名单。
+- **Android**：快按快松/没有 PCM 时按空结果收尾且不发空 `end`；握手等待响应松手，不再白等 5 秒；补 JVM 冒烟。
+- **鸿蒙**：握手前队列从 10 秒提到 16 秒，避免 15 秒握手期限先撞队列上限；`voice-result-lifecycle.test.ts` 改 `__dirname` 相对路径。
+- **文档**：CHANGELOG 补 Windows 令牌分槽修复；PRIVACY 限定「测试连接」的平台；旧笔记（百炼请求格式、共享语音目录）就地补充 tencent。
+
+本轮验证：`cargo fmt --check`、`cargo test -p msime-client-core`（885）、`-p msime-client-providers`（372，2 ignored）、`-p msime-input-runtime`（493）、`-p msime-host-api`（1280 项通过、6 项 ignored；本机有 1 项剪贴板 provider socket 用例失败，单独运行同样失败，与本次改动无关；腾讯相关 5 项单独跑通过；翻译相关用例并行跑偶发 1 项失败、单跑通过）、`export_voice_provider_catalog -- --check`；Windows 便携 160；Android 616 个客户端源和 398 个测试源编译、394 个 JVM 冒烟通过；Harmony 68 个 TS 测试与 ArkTS 子集 74 个宿主源通过；iOS 生产源码与测试 `swiftc -typecheck`；macOS 改动文件 `clang++ -fsyntax-only -Wall -Wextra -Werror`；Linux `tencent_stream` 24、`provider_catalog` 2、`local_stream` 16、`provider_request_format` 6。
+
+仍未验证：macOS CMake 全量构建/CTest（本机缺 Sparkle）、Windows WinUI 与兼容设置的实际编译/运行（本机缺 nlohmann/curl，只做静态修改）、iOS XCTest、Harmony HAP、Android Gradle 与设备、真实腾讯云账号与六端装机；PR 级 `verify-local.sh --quick` 与界面截图仍未提供。已知未修：各宿主仍各有一份腾讯错误码文案（集中化要新增 C ABI）；Windows 读超时重试丢半帧的边界（结果帧很小，未在真机复现）；Linux 凭据探测文案白名单仍按固定句匹配；`platforms/windows/settings/main.cpp` 仍有约 60 行令牌读写接线。
