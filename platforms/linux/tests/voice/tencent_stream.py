@@ -533,7 +533,8 @@ class TencentConfigTest(unittest.TestCase):
         self.assertIn("whisper-1", log)
         self.assertIn(tencent.DEFAULT_MODEL, log)
 
-    def test_only_official_targets_and_valid_credentials_are_accepted(self):
+    def test_invalid_tencent_entries_are_dropped_without_disabling_other_services(self):
+        # 私有文件是手写的，腾讯条目写错只应停用腾讯；豆包/整句识别/润色不能跟着服务一起退出。
         for endpoint in (
             "wss://evil.example/asr/v2",
             "wss://asr.cloud.tencent.com.evil.example/asr/v2",
@@ -545,16 +546,42 @@ class TencentConfigTest(unittest.TestCase):
             with self.subTest(endpoint=endpoint):
                 document = self.configuration()
                 document["asr_profiles"]["tencent"]["endpoint"] = endpoint
-                with self.assertRaises(ValueError):
-                    voice.load_config(self.write(document))
+                buffer = io.StringIO()
+                with contextlib.redirect_stderr(buffer):
+                    loaded = voice.load_config(self.write(document))
+                self.assertNotIn("tencent", loaded["asr_profiles"])
+                self.assertEqual(loaded["asr"]["provider"], "openai")
+                self.assertIn("ignoring invalid Tencent ASR entry", buffer.getvalue())
         for key, value in (("app_id", "AKID1259220000"), ("app_id", "1259 220000"),
-                           ("secret_id", "bad/value"), ("token", "synthetic secret key"),
+                           ("secret_id", "bad/value"), ("token", "synthetic\x01key"),
                            ("model", "bad model")):
             with self.subTest(key=key):
                 document = self.configuration()
                 document["asr_profiles"]["tencent"][key] = value
-                with self.assertRaises(ValueError):
-                    voice.load_config(self.write(document))
+                buffer = io.StringIO()
+                with contextlib.redirect_stderr(buffer):
+                    loaded = voice.load_config(self.write(document))
+                self.assertNotIn("tencent", loaded["asr_profiles"])
+                self.assertIn("ignoring invalid Tencent ASR entry", buffer.getvalue())
+
+    def test_invalid_tencent_default_entry_keeps_polish_and_other_profiles(self):
+        document = self.configuration()
+        document["asr_profiles"].pop("tencent")
+        document["asr"] = {"provider": "tencent", "app_id": "not-digits",
+                           "secret_id": "AKIDsyntheticSecretId", "token": "syntheticSecretKey"}
+        document["asr_profiles"]["groq"] = {
+            "provider": "groq", "token": "synthetic-groq-token",
+            "endpoint": "https://api.groq.com/openai/v1/audio/transcriptions", "model": "whisper-large-v3"}
+        document["polish"] = {"provider": "openai", "token": "synthetic-polish-token",
+                              "endpoint": "https://api.openai.com/v1/chat/completions",
+                              "model": "synthetic-model"}
+        buffer = io.StringIO()
+        with contextlib.redirect_stderr(buffer):
+            loaded = voice.load_config(self.write(document))
+        self.assertIsNone(loaded.get("asr"))
+        self.assertIn("groq", loaded["asr_profiles"])
+        self.assertEqual(loaded["polish"]["provider"], "openai")
+        self.assertIn("ignoring invalid Tencent ASR entry", buffer.getvalue())
 
     def test_private_file_permissions_are_still_required(self):
         with self.assertRaises(ValueError):
@@ -579,6 +606,32 @@ class TencentConfigTest(unittest.TestCase):
             entry, {}, SimpleNamespace(config_path=self.path, host_library=None))
         self.assertFalse(result["ok"])
         self.assertIn("重新安装输入法", result["message"])
+
+
+class TencentPacerTest(unittest.TestCase):
+    """发送节拍锚在应发时刻：完成延迟不逐包累积，落后超过一包才重排。"""
+
+    def test_completion_delay_does_not_accumulate(self):
+        scheduled = 1000.0
+        # 完成晚 5 ms：下一包仍在计划时刻放行。
+        following = tencent.next_send_time(scheduled, scheduled + 0.005)
+        self.assertAlmostEqual(following, scheduled + tencent.CHUNK_SECONDS)
+        # 连续每包晚 5 ms，计划时刻仍只按 200 ms 递增。
+        completed = following - tencent.CHUNK_SECONDS + 0.005
+        following = tencent.next_send_time(following, completed)
+        self.assertAlmostEqual(following, scheduled + 2 * tencent.CHUNK_SECONDS)
+
+    def test_one_chunk_late_is_caught_up(self):
+        scheduled = 10.0
+        completed = scheduled + tencent.CHUNK_SECONDS
+        following = tencent.next_send_time(scheduled, completed)
+        self.assertAlmostEqual(following, scheduled + tencent.CHUNK_SECONDS)
+
+    def test_more_than_one_chunk_late_reanchors(self):
+        scheduled = 20.0
+        completed = scheduled + 3 * tencent.CHUNK_SECONDS
+        following = tencent.next_send_time(scheduled, completed)
+        self.assertAlmostEqual(following, completed + tencent.CHUNK_SECONDS)
 
 
 if __name__ == "__main__":

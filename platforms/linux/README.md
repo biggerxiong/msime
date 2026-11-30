@@ -913,7 +913,7 @@ Doubao 的 `asr` 配置包含 `provider:"doubao"`、`endpoint`（WSS，如 Windo
 }
 ```
 
-`endpoint` 可以省略；若填写，只接受 `wss://asr.cloud.tencent.com/asr/v2`（末尾 `/` 等价），其他主机、路径、端口、查询、用户信息或片段一律使私有配置无效，语音服务不会把签名或音频发往别处。`model` 也可以省略，回退到 `Hy-ASR-3.0-preview`；`app_id` 必须是 ASCII 数字，`secret_id` 只能含 ASCII 字母、数字、下划线和短横线，`token` 必须是可见 ASCII。凭据只从所有者专用文件读取，socket 上的 `options` 不能覆盖地址或凭据，也不会把词库热词带进腾讯握手。`doubao_enable_itn` 与 `doubao_enable_punc` 沿用现有开关：前者控制数字转换，后者控制是否过滤标点。设置页在后台读取语音凭据状态时会校验并显示已有的腾讯条目（`asr` 主槽或 `asr_profiles.tencent`），只回报 provider、endpoint 和 model，读取本身不改写文件；保存其他识别或润色服务时原样保留腾讯条目的三项凭据和私有字段，没有腾讯凭据的 React 输入表单。
+`endpoint` 可以省略；若填写，只接受 `wss://asr.cloud.tencent.com/asr/v2`（末尾 `/` 等价），其他主机、路径、端口、查询、用户信息或片段一律使这条腾讯配置无效，语音服务不会把签名或音频发往别处。`model` 也可以省略，回退到 `Hy-ASR-3.0-preview`；`app_id` 必须是 ASCII 数字，`secret_id` 只能含 ASCII 字母、数字、下划线和短横线，`token` 必须是可见 ASCII。凭据只从所有者专用文件读取，socket 上的 `options` 不能覆盖地址或凭据，也不会把词库热词带进腾讯握手。`doubao_enable_itn` 与 `doubao_enable_punc` 沿用现有开关：前者控制数字转换，后者控制是否过滤标点。腾讯条目写错时服务只在日志里写一行 `ignoring invalid Tencent ASR entry` 并忽略这一条，其他识别服务、润色和本地识别照常运行；改好文件后下一次录音重新读取，不需要重启。设置页会后台校验私有文件里的腾讯条目，但当前界面不展示它（没有腾讯凭据输入表单）；保存其他识别或润色服务时原样保留腾讯条目的三项凭据和私有字段，状态和错误只能从服务日志或私有文件确认。
 
 然后在同一状态目录里改现有偏好快照。先退出设置窗口和正在使用它的输入法（或停用对应的 systemd 用户服务），备份 `preferences.json`，再只合并 `preferences.voice_input.asr_provider` 与 `preferences.voice_input.asr_model` 两个字段：把前者改为 `tencent`，清空或删除后者，让服务使用私有配置里的模型（未填时是默认模型），并把现有 `revision` 加一。实际文件顶层形如 `{"format_version":1,"revision":<现有值>,"preferences":{...}}`；不要用只含根 `voice_input` 的片段覆盖整份文件，也不要替换 `format_version`、`revision` 或其余 `preferences`。`preferences.json` 位于 `runtime-options.json` 的 `preferences_directory`（默认 `$XDG_CONFIG_HOME/msime-client`），与语音服务默认 `--config` 读取的 `voice-provider.json` 在同一状态目录。
 

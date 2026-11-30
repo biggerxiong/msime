@@ -36,6 +36,19 @@ MAX_URL_BYTES = 8192
 HANDSHAKE_TIMEOUT = 5
 FINAL_TIMEOUT = 30
 BACKLOG_TIMEOUT = 15
+# 一块 6400 字节裸 PCM 对应的音频时长（16 kHz 单声道 16 位）。
+CHUNK_SECONDS = CHUNK_BYTES / (16000 * 2)
+
+
+def next_send_time(scheduled, completed, duration=CHUNK_SECONDS):
+    """一包发送完成后的下一包应发时刻。
+
+    锚在上一包的应发时刻，而不是完成时刻：发送耗时和轮询延迟只平移一次、不逐包累积，
+    平均发送速率正好 1 倍速，采集端（恒为实时）就不会把有界队列越填越满。完成时刻落后
+    超过一包（网络卡顿）时从当前时刻重排，不把多包连在一起突发。
+    """
+    following = scheduled + duration
+    return following if following >= completed - duration else completed + duration
 
 # 腾讯云的错误码是唯一能区分鉴权、欠费、并发和服务故障的线索。宿主目前只把 ok:false
 # 显示成一句通用失败，所以把固定说明写进服务日志；只写数字和固定文字，不带服务端正文。
@@ -471,7 +484,8 @@ class TencentStream:
     def _send(self, websocket):
         if not self._wait_for(self.handshake, HANDSHAKE_TIMEOUT):
             return
-        last_sent = None
+        # 第一包的应发时刻；之后每包都锚在计划时刻，发送耗时不会逐包累积。
+        next_send = time.monotonic()
         while not self.closed.is_set() and not self.cancelled.is_set() and not self.stopped.is_set():
             if self.final_received.is_set():
                 return
@@ -480,12 +494,11 @@ class TencentStream:
             except queue.Empty:
                 continue
             if chunk:
-                if last_sent is not None:
-                    self._pace_until(last_sent + CHUNK_BYTES / (16000 * 2))
+                self._pace_until(next_send)
                 if self.closed.is_set() or self.cancelled.is_set() or self.stopped.is_set():
                     return
                 websocket.send(chunk)
-                last_sent = time.monotonic()
+                next_send = next_send_time(next_send, time.monotonic())
             if final:
                 # 标记先于写操作：服务端可能在 send 返回前就推送 final。
                 # 写失败仍由下面的异常路径把整次会话判为失败。
