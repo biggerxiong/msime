@@ -3,7 +3,7 @@ import SwiftUI
 struct ProviderIcon: View {
   let id: String
   var size: CGFloat = 40
-  /// Choices drawn with a system symbol rather than a provider logo: the custom endpoint, the two on-device recognizers and Tencent, which has no bundled logo.
+  /// 用系统符号代替服务标志的选项：自定义地址、两个设备侧识别器，以及没有自带标志的腾讯云。
   private static let symbols = ["custom": "slider.horizontal.3", "local": "cpu", "system": "waveform", "tencent": "cloud"]
 
   var body: some View {

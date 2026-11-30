@@ -463,8 +463,6 @@ static NSString *SharedSetting(NSUserDefaults *defaults, NSString *key, NSString
     /// 共享目录导出的公开列表，也不能在这个页面保存。
     NSArray<NSString *> *_formProviderIDs;
     NSArray<NSString *> *_formProviderTitles;
-    /// 当前存的是腾讯云时，页面保留它但禁止保存；用户换成别的服务后这个标记才解除。
-    BOOL _tencentRetained;
     /// The endpoint each key on screen was entered for. A key is stored against the origin it was issued by, so moving the field to another origin leaves it behind, and that is when it has to go.
     NSString *_tokenEndpoint, *_polishTokenEndpoint;
     NSMutableDictionary<NSString *, NSString *> *_tokenDrafts;
@@ -609,7 +607,6 @@ static void ShowNotice(NSTextField *label, NSString *message, NSColor *color)
     }
     _formProviderIDs = [providerIDs copy];
     _formProviderTitles = [providerTitles copy];
-    _tencentRetained = [value.provider isEqual:@"tencent"];
     [_provider removeAllItems];
     [_provider addItemsWithTitles:_formProviderTitles];
     for (NSUInteger index = 0; index < _formProviderIDs.count; ++index)
@@ -716,7 +713,6 @@ static void ShowNotice(NSTextField *label, NSString *message, NSColor *color)
     NSUInteger index = MIN((NSUInteger)_provider.indexOfSelectedItem, providerIDs.count - 1);
     NSString *provider = providerIDs[index];
     const BOOL leavingTencent = [_loadedProvider isEqualToString:@"tencent"];
-    _tencentRetained = NO;
     // 离开腾讯云时不能把它的固定 wss 地址或模型带给下一个服务；腾讯的默认值不在公开的
     // 回退服务表里，靠 ProviderValues 识别不出来。
     _endpoint.stringValue = leavingTencent

@@ -564,7 +564,8 @@ void MSIMESetTencentVoiceTestEndSendDelay(NSTimeInterval seconds) { MSIMETencent
             }
         }
         if (!error) { [self pump]; return; }
-        // Windows names the two failures before any audio moves: a socket that never opened, and an opening request that could not be sent over one that did. A later audio send failing is left to the generic message, as Windows shows none of its own.
+        // 与 Windows 一致：任何音频发出之前的两种失败（连接没建立、开头发送没写成功）单独措辞；
+        // 之后的音频发送失败交给通用提示，Windows 没有自己的说法。
         NSString *detail = nil;
         if (_tencent) {
             detail = _handshakeReceived

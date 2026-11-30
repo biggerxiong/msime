@@ -1113,14 +1113,14 @@ struct ServiceSettingsView: View {
     TypingStatisticsExtras.recordVoice(milliseconds: milliseconds)
   }
 
-  /// Doubao with 边说边识别 on, and Tencent, which only has a streaming interface and ignores the old Doubao switch.
+  /// 打开「边说边识别」的豆包，以及只有流式接口、不看豆包那个旧开关的腾讯云。
   private var streamsLive: Bool {
     kind == .voice
       && (configuration.voiceProvider == .tencent
         || (configuration.voiceProvider == .doubao && voiceSettings.streamLive))
   }
 
-  /// Recognizes while the user is still speaking. A Doubao failure leaves the recording in place so it can still be sent the ordinary way; Tencent has no upload path, so its failure stops and discards that recording.
+  /// 边说边识别。豆包失败时保留录音，仍可按普通方式整段发送；腾讯云没有整段上传的退路，失败就结束并丢弃这次录音。
   @MainActor private func recognizeLive(_ pcm: AsyncStream<Data>) {
     guard request.isVisible else { return }
     let config = configuration
