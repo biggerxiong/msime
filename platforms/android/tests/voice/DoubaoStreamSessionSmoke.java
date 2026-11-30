@@ -47,6 +47,9 @@ public final class DoubaoStreamSessionSmoke {
         tencentEndWriteFailureNeverSucceeds();
         tencentTextMessageLimitMatchesRawOneMiB();
         tencentEndpointAndErrorMappingAreBounded();
+        tencentChunkAndDurationLimitsArePinned();
+        tencentMergesShortReadsIntoFullChunks();
+        tencentSendsOnlyEvenTailPackets();
         System.out.println("DoubaoStreamSessionSmoke passed");
     }
 
@@ -572,11 +575,89 @@ public final class DoubaoStreamSessionSmoke {
             "非官方地址不可用");
         check(!TencentAsrCodec.usable("tencent", "tencent_websocket", endpoint,
                 new String[] {"x-api-key", "secret"}), "腾讯云不接受额外请求头");
-        check(VoiceFailurePolicy.tencentError(4000L) == HttpAsrRecognizer.Failure.LIMIT
+        check(VoiceFailurePolicy.tencentError(4000L) == HttpAsrRecognizer.Failure.PACKET
                 && VoiceFailurePolicy.tencentError(4006L) == HttpAsrRecognizer.Failure.BUSY
                 && VoiceFailurePolicy.tencentError(5001L) == HttpAsrRecognizer.Failure.BUSY
                 && VoiceFailurePolicy.tencentError(4002L) == HttpAsrRecognizer.Failure.SERVICE,
             "腾讯云常见错误码映射到现有类别");
+        // 4000 说的是音频包/节奏，不是录音时长：提示不能复用 LIMIT 的「请缩短录音」。
+        String packetNotice = VoiceFailurePolicy.message(HttpAsrRecognizer.Failure.PACKET);
+        check(!packetNotice.contains("缩短录音") && packetNotice.contains("音频发送异常"),
+            "腾讯云 4000 给出音频包被拒绝的固定提示，不是「请缩短录音」");
+    }
+
+    /**
+     * 腾讯云的实时约束是共享层和协议文档里的固定数值，测试把它们钉住，防止改常量时悄悄偏离：
+     * 每 200 ms 一块 6400 字节（16 kHz 单声道 16 位），单次上限 300 秒正好 1500 个整块。
+     */
+    private static void tencentChunkAndDurationLimitsArePinned() {
+        check(TencentAsrCodec.CHUNK_BYTES == 6400, "腾讯云一块是 6400 字节");
+        check(TencentAsrCodec.CHUNK_BYTES == WavAudio.SAMPLE_RATE * 2 * 200 / 1000,
+            "6400 字节正好是 16 kHz 单声道 16 位 PCM 的 200 ms");
+        check(TencentAsrCodec.MAX_STREAM_MILLIS == 300_000, "腾讯云单次上限是 300 秒");
+        long maximum = (long) WavAudio.SAMPLE_RATE * 2 * TencentAsrCodec.MAX_STREAM_MILLIS / 1000;
+        check(maximum == 9_600_000L && TencentAsrCodec.MAX_STREAM_BYTES == maximum,
+            "300 秒的字节上限是 9,600,000");
+        check(maximum % TencentAsrCodec.CHUNK_BYTES == 0
+                && maximum / TencentAsrCodec.CHUNK_BYTES == 1500,
+            "300 秒正好是 1500 个整块，到限时不留半块");
+        check(TencentAsrCodec.validModel("") && TencentAsrCodec.validModel("  ")
+                && TencentAsrCodec.validModel("Hy-ASR-3.0-preview")
+                && TencentAsrCodec.validModel("16k_zh_en"),
+            "腾讯云模型留空或合法名字可以用");
+        check(!TencentAsrCodec.validModel("bad model") && !TencentAsrCodec.validModel("模型")
+                && !TencentAsrCodec.validModel("bad/model")
+                && !TencentAsrCodec.validModel("x".repeat(129)),
+            "腾讯云模型拒绝空格、中文、斜杠和超过 128 字节");
+    }
+
+    /**
+     * 真实的采集块是 6400 字节，而 AudioRecord 会短读：会话必须把短读拼满一块再发，
+     * 不能把半块当成一帧。这里用 1000 字节的短读驱动 6400 字节的块。
+     */
+    private static void tencentMergesShortReadsIntoFullChunks() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.chunkBytes = TencentAsrCodec.CHUNK_BYTES;
+        harness.limit = 2L * TencentAsrCodec.CHUNK_BYTES;
+        harness.microphone.maxRead = 1000;
+        harness.server.push(text("HANDSHAKE"));
+        harness.connection.onTextEnd = () -> harness.server.push(text("FINAL"));
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        check(outcome.failure() == null && outcome.capped(), "到上限自己收尾并交出结果");
+        check(harness.connection.sends.size() == 3, "两块音频加一个结束帧");
+        for (int index = 0; index < 2; index++) {
+            Sent sent = harness.connection.sends.get(index);
+            check(sent.opcode() == WebSocketFrames.OPCODE_BINARY
+                    && sent.payload().length == TencentAsrCodec.CHUNK_BYTES,
+                "短读拼满 6400 字节才发一块");
+            for (byte value : sent.payload()) check(value == 0x5a, "发出去的是裸 PCM");
+        }
+        check(harness.microphone.reads.get() >= 13,
+            "两块 6400 字节至少由 13 次 1000 字节的短读拼出来");
+        Sent last = harness.connection.sends.get(2);
+        check(last.opcode() == WebSocketFrames.OPCODE_TEXT, "最后仍是文本 end");
+    }
+
+    /** S16LE 以两个字节为一个样点：停止时只发偶数个字节的尾包，不留半个样点。 */
+    private static void tencentSendsOnlyEvenTailPackets() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.chunkBytes = TencentAsrCodec.CHUNK_BYTES;
+        harness.limit = 100_000;
+        harness.microphone.maxRead = 3;
+        harness.onRead = index -> {
+            if (index == 1) harness.stopped.set(true);
+        };
+        harness.server.push(text("HANDSHAKE"));
+        harness.connection.onTextEnd = () -> harness.server.push(text("FINAL"));
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        check(outcome.failure() == null, "尾包能正常收尾");
+        check(harness.connection.sends.size() == 2, "只有尾包和结束帧");
+        Sent tail = harness.connection.sends.get(0);
+        check(tail.opcode() == WebSocketFrames.OPCODE_BINARY && tail.payload().length == 2,
+            "3 个字节的尾包只发前面的偶数部分");
+        check(tail.payload()[0] == 0x5a && tail.payload()[1] == 0x5a, "尾包也是裸 PCM");
+        check(harness.connection.sends.get(1).opcode() == WebSocketFrames.OPCODE_TEXT,
+            "尾包之后是文本 end");
     }
 
     /** 一次会话的假环境：服务端回包流、连接、麦克风和帧编解码。 */
@@ -590,6 +671,8 @@ public final class DoubaoStreamSessionSmoke {
         DoubaoStreamSession.Listener listener;
         DoubaoStreamSession.Codec codec = CODEC;
         long limit = 100_000;
+        /** 会话的块大小；腾讯云的用例可以换成真实的 6400，其余用例保持最小的 10 字节。 */
+        int chunkBytes = CHUNK;
         long finalTimeoutMillis = 5_000;
         boolean textProtocol;
         long handshakeTimeoutMillis = 5_000;
@@ -604,7 +687,7 @@ public final class DoubaoStreamSessionSmoke {
         DoubaoStreamSession.Outcome run() throws InterruptedException {
             microphone.harness = this;
             DoubaoStreamSession session = new DoubaoStreamSession(server, connection, microphone, codec,
-                listener, stopped, cancelled, limit, CHUNK, finalTimeoutMillis, textProtocol,
+                listener, stopped, cancelled, limit, chunkBytes, finalTimeoutMillis, textProtocol,
                 handshakeTimeoutMillis);
             AtomicReference<DoubaoStreamSession.Outcome> result = new AtomicReference<>();
             Thread runner = new Thread(() -> result.set(session.run()), "smoke-doubao-session");
@@ -620,7 +703,7 @@ public final class DoubaoStreamSessionSmoke {
         Throwable runExpectingThrow() throws InterruptedException {
             microphone.harness = this;
             DoubaoStreamSession session = new DoubaoStreamSession(server, connection, microphone, codec,
-                listener, stopped, cancelled, limit, CHUNK, finalTimeoutMillis, textProtocol,
+                listener, stopped, cancelled, limit, chunkBytes, finalTimeoutMillis, textProtocol,
                 handshakeTimeoutMillis);
             AtomicReference<Throwable> thrown = new AtomicReference<>();
             Thread runner = new Thread(() -> {
@@ -696,20 +779,23 @@ public final class DoubaoStreamSessionSmoke {
     private static final class FakeMicrophone implements DoubaoStreamSession.Microphone {
         final AtomicInteger reads = new AtomicInteger();
         volatile boolean stopped;
+        /** 单次最多返回的字节数；真机的 AudioRecord 会短读，默认一次读满方便其他用例。 */
+        volatile int maxRead = Integer.MAX_VALUE;
         Harness harness;
 
         @Override public int read(byte[] buffer, int length) {
             int index = reads.incrementAndGet();
             harness.onRead.accept(index);
+            int count = Math.min(length, maxRead);
             // 固定填充值让腾讯云的测试能确认发出去的是裸 PCM，而不是豆包的帧头。
-            java.util.Arrays.fill(buffer, 0, length, (byte) 0x5a);
+            java.util.Arrays.fill(buffer, 0, count, (byte) 0x5a);
             // 真麦克风每块要等约 100 ms 才读满；这里稍等一下，免得空转的采集循环把读线程挤得来不及收尾。
             try {
                 Thread.sleep(2);
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
             }
-            return length;
+            return count;
         }
 
         @Override public void stop() {

@@ -146,21 +146,6 @@ public final class VoiceConfiguration {
     }
 
     /**
-     * 设置页判断润色是否已配置；只读偏好，不解析识别服务、不生成腾讯云签名。
-     */
-    public static boolean polishConfigured(String directory) {
-        if (directory == null || directory.isEmpty()) return false;
-        try {
-            JSONObject root = new JSONObject(NativeClient.loadPreferences(directory));
-            if (!JsonPolicy.strictTrue(root.opt("ok"))) return false;
-            JSONObject value = JsonPolicy.objectValue(root);
-            return value != null && polish(value.optJSONObject("polish"), "settings") != null;
-        } catch (JSONException | RuntimeException | LinkageError error) {
-            return false;
-        }
-    }
-
-    /**
      * 只读共享的语音标点方式，不解析识别服务，也不为腾讯云生成新的签名地址。
      * 识别结束、上屏前用它；识别开始时的完整配置仍走 {@link #read}。
      */

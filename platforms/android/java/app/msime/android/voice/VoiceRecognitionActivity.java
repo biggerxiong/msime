@@ -673,7 +673,7 @@ public final class VoiceRecognitionActivity extends Activity {
                         notice = VoiceFailurePolicy.interrupted(interrupted);
                     } else if (running.capped()) {
                         notice = VoiceFailurePolicy.capped(TencentAsrCodec.isRequestFormat(actualFormat)
-                            ? DoubaoRecognizer.TENCENT_MAX_MILLIS : DoubaoRecognizer.MAX_MILLIS);
+                            ? TencentAsrCodec.MAX_STREAM_MILLIS : DoubaoRecognizer.MAX_MILLIS);
                     }
                 }
             } catch (HttpAsrRecognizer.Refused refused) {

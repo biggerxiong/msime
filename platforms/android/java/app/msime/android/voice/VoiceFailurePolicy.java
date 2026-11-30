@@ -19,6 +19,9 @@ public final class VoiceFailurePolicy {
             case SERVICE -> "语音服务拒绝请求，请检查服务配置";
             case BUSY -> "语音服务暂时不可用，请稍后重试";
             case RATE_LIMITED -> "语音服务请求过多，请稍后重试";
+            // 腾讯云 4000：某一个音频包被服务端拒绝，重说一次通常就好；这不是录音时长超限，
+            // 复用 LIMIT 的「请缩短录音」会把用户引到没用的地方（见 tencentError）。
+            case PACKET -> "音频发送异常，请重试";
             case ENDED -> "语音服务提前结束了识别，可能已到服务时长限制";
             case EMPTY -> "没有听到内容";
             case CANCELLED -> null;
@@ -34,7 +37,7 @@ public final class VoiceFailurePolicy {
             case UNAVAILABLE -> DiagnosticEventKind.VOICE_FAILURE_AUDIO;
             case NETWORK -> DiagnosticEventKind.VOICE_FAILURE_NETWORK;
             case TIMEOUT -> DiagnosticEventKind.VOICE_FAILURE_TIMEOUT;
-            case SERVICE_TIMEOUT, LIMIT, SERVICE, BUSY, RATE_LIMITED, ENDED ->
+            case SERVICE_TIMEOUT, LIMIT, SERVICE, BUSY, RATE_LIMITED, PACKET, ENDED ->
                 DiagnosticEventKind.VOICE_FAILURE_RESPONSE;
             case EMPTY -> DiagnosticEventKind.VOICE_EMPTY;
             case CANCELLED -> DiagnosticEventKind.VOICE_CANCELLED;
@@ -93,11 +96,13 @@ public final class VoiceFailurePolicy {
      *
      * <p>4002 认证失败、4003 未开通、4004/4005 资源耗尽或欠费、4001 参数无效都属于服务配置，
      * 归到拒绝请求；4006 并发受限和 5000–5999 的服务内部错误按暂时不可用；4000 是音频包过大或
-     * 发送过快，归到音频超限。其余码和读不出码的仍按拒绝请求。
+     * 发送过快，归到 {@link HttpAsrRecognizer.Failure#PACKET}：它说的是包和节奏，不是录音时长，
+     * 不能复用讲时长上限的 {@code LIMIT}（那会让用户去「缩短录音」而问题不在那里）。其余码和
+     * 读不出码的仍按拒绝请求。
      */
     public static HttpAsrRecognizer.Failure tencentError(Long code) {
         if (code == null) return HttpAsrRecognizer.Failure.SERVICE;
-        if (code == 4000L) return HttpAsrRecognizer.Failure.LIMIT;
+        if (code == 4000L) return HttpAsrRecognizer.Failure.PACKET;
         if (code == 4006L) return HttpAsrRecognizer.Failure.BUSY;
         if (code >= 5000L && code <= 5999L) return HttpAsrRecognizer.Failure.BUSY;
         return HttpAsrRecognizer.Failure.SERVICE;
@@ -122,7 +127,8 @@ public final class VoiceFailurePolicy {
         return switch (failure) {
             case NETWORK -> "网络中断，已保留识别到的文字";
             case TIMEOUT, SERVICE_TIMEOUT -> "语音服务响应超时，已保留识别到的文字";
-            case SERVICE, LIMIT, BUSY, RATE_LIMITED -> "语音服务中止了识别，已保留识别到的文字";
+            case SERVICE, LIMIT, BUSY, RATE_LIMITED, PACKET ->
+                "语音服务中止了识别，已保留识别到的文字";
             case ENDED -> "语音服务提前结束，已保留识别到的文字";
             case UNAVAILABLE -> "麦克风中断，已保留识别到的文字";
             case PERMISSION, EMPTY, CANCELLED -> null;

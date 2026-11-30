@@ -274,7 +274,7 @@ final class ImeVoiceEntry {
                             notice = VoiceFailurePolicy.interrupted(interrupted);
                         } else if (runningStream.capped()) {
                             notice = VoiceFailurePolicy.capped(TencentAsrCodec.isRequestFormat(
-                                stream.requestFormat()) ? DoubaoRecognizer.TENCENT_MAX_MILLIS
+                                stream.requestFormat()) ? TencentAsrCodec.MAX_STREAM_MILLIS
                                 : DoubaoRecognizer.MAX_MILLIS);
                         }
                     }

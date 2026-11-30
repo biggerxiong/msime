@@ -91,6 +91,13 @@ public final class VoiceFailurePolicySmoke {
             "非腾讯云握手分类不变");
         check(VoiceFailurePolicy.message(HttpAsrRecognizer.Failure.RATE_LIMITED).contains("稍后重试"),
             "请求过多要说稍后重试");
+        // 腾讯云 4000 是音频包过大或发送过快，不是录音时长超限：提示不能写成「请缩短录音」。
+        check(VoiceFailurePolicy.tencentError(4000L) == HttpAsrRecognizer.Failure.PACKET,
+            "腾讯云 4000 单独归类，不归音频时长超限");
+        check(!VoiceFailurePolicy.message(HttpAsrRecognizer.Failure.PACKET).contains("缩短录音")
+                && VoiceFailurePolicy.diagnostic(HttpAsrRecognizer.Failure.PACKET)
+                    == DiagnosticEventKind.VOICE_FAILURE_RESPONSE,
+            "音频包被拒有自己的提示，诊断记服务回应失败");
 
         // 豆包错误帧按错误码归类：服务过载、等包超时和空音频不能提示用户去检查配置。
         check(VoiceFailurePolicy.doubaoError(55_000_031) == HttpAsrRecognizer.Failure.BUSY, "服务过载");

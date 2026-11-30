@@ -27,7 +27,12 @@ public final class TencentAsrCodec implements DoubaoStreamSession.Codec {
     /** 结束时按腾讯云文档发送的文本帧；只有发过它并收到合规 final 才算成功。 */
     static final String END_FRAME = "{\"type\":\"end\"}";
     /** 每 200 ms 一块的 16 kHz 单声道 16 位 PCM：16000 × 2 × 0.2 = 6400。 */
-    static final int CHUNK_BYTES = 6400;
+    public static final int CHUNK_BYTES = 6400;
+    /** 单次录音上限：腾讯云只支持 5 分钟以内的 16 kHz 单声道流，正好到限也要把结束帧发出去。 */
+    public static final int MAX_STREAM_MILLIS = 300_000;
+    /** 300 秒按 16 kHz 单声道 16 位算出的字节数，正好是 1500 个整块，到限时不留半块。 */
+    public static final long MAX_STREAM_BYTES =
+        (long) WavAudio.SAMPLE_RATE * 2 * MAX_STREAM_MILLIS / 1000;
     /** 连接升级后必须在这个时间内读到 code=0 的业务握手，之后才允许发音频。 */
     static final long HANDSHAKE_TIMEOUT_MILLIS = 5_000;
     /** 明确选了腾讯云却缺三项凭据时的固定提示，不回显任何已填值。 */
@@ -43,6 +48,8 @@ public final class TencentAsrCodec implements DoubaoStreamSession.Codec {
     public static final String SECRET_ID = "tencent_secret_id";
     private static final int MAX_APP_ID_BYTES = 64;
     private static final int MAX_SECRET_ID_BYTES = 256;
+    /** 模型名的共享上限；非空时只允许字母、数字、点、下划线和短横线。 */
+    private static final int MAX_MODEL_BYTES = 128;
     /** 官方地址；签名和 AppID 由共享层追加。 */
     private static final String OFFICIAL_HOST = "asr.cloud.tencent.com";
     private static final String OFFICIAL_PATH_PREFIX = "/asr/v2/";
@@ -87,6 +94,24 @@ public final class TencentAsrCodec implements DoubaoStreamSession.Codec {
             if (!allowed) return false;
         }
         return VoiceProviderPolicy.validCredential(PROVIDER, trimmed);
+    }
+
+    /**
+     * 空值表示用默认模型；非空时与共享 {@code valid_model} 同一规则：最多 128 个 ASCII 字节，
+     * 只允许字母、数字、点、下划线和短横线。设置页存之前用它挡住会让整条腾讯云识别不可用的值，
+     * 运行时仍以共享解析为准。
+     */
+    public static boolean validModel(String value) {
+        String trimmed = TextPolicy.trimUnicodeWhitespace(value);
+        if (trimmed == null || trimmed.isEmpty()) return true;
+        if (TextPolicy.utf8Length(trimmed) > MAX_MODEL_BYTES) return false;
+        for (int index = 0; index < trimmed.length(); index++) {
+            char unit = trimmed.charAt(index);
+            boolean allowed = unit >= 'A' && unit <= 'Z' || unit >= 'a' && unit <= 'z'
+                || unit >= '0' && unit <= '9' || unit == '.' || unit == '_' || unit == '-';
+            if (!allowed) return false;
+        }
+        return true;
     }
 
     /**

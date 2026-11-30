@@ -37,8 +37,6 @@ public final class DoubaoRecognizer {
      * 单次录音的安全上限：五分钟。流式协议边说边识别，不像整句上传那样受请求体大小和读超时的限制，这个上限只防忘了关麦克风；以前和整句上传一样是 60 秒，到点悄悄截断（#9886）。
      */
     public static final int MAX_MILLIS = 5 * 60_000;
-    /** 腾讯云混元的单次上限：官方限制五分钟，正好到限也要把结束帧发出去。 */
-    public static final int TENCENT_MAX_MILLIS = 300_000;
     /** 约 100 ms 的 16 kHz 单声道 PCM：小到能流起来，大到不至于频繁发帧。 */
     private static final int CHUNK_BYTES = 3200;
     /** 留给语音贡献的音频上限，与 {@link VoiceContributionApi#MAX_DURATION_MILLIS} 一致。 */
@@ -161,14 +159,17 @@ public final class DoubaoRecognizer {
             socket.setSoTimeout(0);
             OutputStream out = socket.getOutputStream();
             if (!tencent) sendFrame(out, WebSocketFrames.OPCODE_BINARY, start);
-            recorder = record();
+            // 腾讯云要等业务握手才发音频：握手期间先不 startRecording。原因见 record(boolean)。
+            recorder = record(!tencent);
             DoubaoStreamSession.Listener updates = listener == null ? null : listener::onUpdate;
-            int maxMillis = tencent ? TENCENT_MAX_MILLIS : MAX_MILLIS;
-            long limit = (long) WavAudio.SAMPLE_RATE * 2 * maxMillis / 1000;
+            // 腾讯云的上限与它自己的块大小一起放在 TencentAsrCodec：两个协议的 300 秒上限正好同值，
+            // 但不能因此共用一个常量，否则改其中一个时另一个会跟着变。
+            long limit = tencent ? TencentAsrCodec.MAX_STREAM_BYTES
+                : (long) WavAudio.SAMPLE_RATE * 2 * MAX_MILLIS / 1000;
             int chunk = tencent ? TencentAsrCodec.CHUNK_BYTES : CHUNK_BYTES;
             DoubaoStreamSession.Codec codec = tencent ? new TencentAsrCodec() : codec();
             DoubaoStreamSession.Outcome outcome = new DoubaoStreamSession(socket.getInputStream(),
-                connection(out), microphone(recorder), codec, updates, stopped, cancelled,
+                connection(out), microphone(recorder, tencent), codec, updates, stopped, cancelled,
                 limit, chunk, READ_TIMEOUT_MILLIS, tencent,
                 tencent ? TencentAsrCodec.HANDSHAKE_TIMEOUT_MILLIS : 0).run();
             return transcript(outcome, !tencent);
@@ -230,9 +231,19 @@ public final class DoubaoRecognizer {
         };
     }
 
-    private DoubaoStreamSession.Microphone microphone(AudioRecord recorder) {
+    /**
+     * @param deferredStart 采集器还没开始录（腾讯云等业务握手）：第一次读之前补 startRecording，
+     *     起不来就返回 -1，会话按麦克风不可用结束。
+     */
+    private DoubaoStreamSession.Microphone microphone(AudioRecord recorder, boolean deferredStart) {
         return new DoubaoStreamSession.Microphone() {
+            private boolean recording = !deferredStart;
+
             @Override public int read(byte[] buffer, int length) {
+                if (!recording) {
+                    recording = true;
+                    if (!startRecorder(recorder)) return -1;
+                }
                 int read = recorder.read(buffer, 0, length);
                 if (read > 0) {
                     levels.accept(VoiceAudioLevel.fromPcm16le(buffer, read));
@@ -375,8 +386,15 @@ public final class DoubaoRecognizer {
         return head.toString();
     }
 
-    /** 打开麦克风；失败原因与整句上传的采集一致：构造失败或没初始化多半是没有录音权限，开始录音失败是麦克风被占用。 */
-    private AudioRecord record() throws HttpAsrRecognizer.Refused {
+    /**
+     * 打开麦克风；失败原因与整句上传的采集一致：构造失败或没初始化多半是没有录音权限，开始录音失败是麦克风被占用。
+     *
+     * <p>{@code startImmediately} 为 false 时只构造并校验 AudioRecord，真正的 {@code startRecording}
+     * 推迟到会话第一次读麦克风（腾讯云要等业务握手）。这样握手期间不会先把音频积在采集缓冲里：
+     * 每块按 200 ms 的节奏发送、不会追回去，积压只会让后面的转写一直落后，松手时还留在缓冲里的
+     * 最后一段话会随着 stop 一起丢掉（比丢掉握手前的一小段更糟）。豆包仍是立刻开始录，行为不变。
+     */
+    private AudioRecord record(boolean startImmediately) throws HttpAsrRecognizer.Refused {
         int minimum = VoicePcmRecorder.minimumBufferBytes();
         if (minimum <= 0) throw new HttpAsrRecognizer.Refused(HttpAsrRecognizer.Failure.UNAVAILABLE);
         AudioRecord recorder;
@@ -389,17 +407,22 @@ public final class DoubaoRecognizer {
             recorder.release();
             throw new HttpAsrRecognizer.Refused(HttpAsrRecognizer.Failure.PERMISSION);
         }
-        try {
-            recorder.startRecording();
-        } catch (IllegalStateException error) {
-            recorder.release();
-            throw new HttpAsrRecognizer.Refused(HttpAsrRecognizer.Failure.UNAVAILABLE);
-        }
-        if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+        if (!startImmediately) return recorder;
+        if (!startRecorder(recorder)) {
             recorder.release();
             throw new HttpAsrRecognizer.Refused(HttpAsrRecognizer.Failure.UNAVAILABLE);
         }
         return recorder;
+    }
+
+    /** 开始录音；起不来（被占用、设备异常）时返回 false，由调用方决定是拒绝请求还是按读失败结束。 */
+    private static boolean startRecorder(AudioRecord recorder) {
+        try {
+            recorder.startRecording();
+        } catch (IllegalStateException error) {
+            return false;
+        }
+        return recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING;
     }
 
     /** 读线程回 pong 和采集线程发音频共用一条连接，整帧串行写出，两帧的字节不能交错。 */
