@@ -80,7 +80,8 @@ export class TencentAsrAudioQueue {
   }
 }
 
-const MAX_MESSAGE_BYTES: number = 1048576;
+/** 一帧原始回包的上限；与共享解码器的 1 MiB 相同，宿主也用它挡住字符串帧。 */
+export const TENCENT_ASR_MAX_MESSAGE_BYTES: number = 1048576;
 const MAX_URL_BYTES: number = 2048;
 const MAX_SEGMENTS: number = 1024;
 const MAX_TEXT_CHARS: number = 10000;
@@ -152,7 +153,7 @@ function record(value: unknown): Record<string, Object> | null {
 
 /** 解共享层的标准 `{ok,value}` 信封；错误正文不向上传递，调用方只看到固定文案。 */
 export function tencentAsrEnvelope(reply: string): Record<string, Object> | null {
-  if (reply.length === 0 || utf8Length(reply) > 2 * MAX_MESSAGE_BYTES) return null;
+  if (reply.length === 0 || utf8Length(reply) > 2 * TENCENT_ASR_MAX_MESSAGE_BYTES) return null;
   try {
     const envelope: Record<string, Object> | null = record(JSON.parse(reply));
     if (envelope === null || envelope.ok !== true) return null;
@@ -268,7 +269,7 @@ export class TencentAsrProtocol {
   /** 解一帧文字消息并保存新的分句；失败或错误帧都不保留不可信的历史转写。 */
   decode(message: string): TencentAsrDecoded | null {
     this.clearFailure();
-    if (message.length === 0 || utf8Length(message) > MAX_MESSAGE_BYTES) {
+    if (message.length === 0 || utf8Length(message) > TENCENT_ASR_MAX_MESSAGE_BYTES) {
       return this.decodeFailure();
     }
     const request: TencentAsrDecodeRequest = {
@@ -294,7 +295,7 @@ export class TencentAsrProtocol {
       || !Array.isArray(returned)) {
       return this.decodeFailure();
     }
-    if (text.indexOf("\0") >= 0 || utf8Length(text) > MAX_MESSAGE_BYTES) {
+    if (text.indexOf("\0") >= 0 || utf8Length(text) > TENCENT_ASR_MAX_MESSAGE_BYTES) {
       return this.decodeFailure();
     }
     const errorCode: number | null = value.error_code === undefined || value.error_code === null

@@ -738,8 +738,9 @@ static napi_value VocabularyReview(napi_env env, napi_callback_info info) {
     return queueRequest(env, info, msime_client_vocabulary_review, "MSIME vocabulary review");
 }
 
-// 设置页的「测试配置」：共享层会阻塞网络最多约 15 秒，所以放在工作线程上，ArkTS 只等
-// {ok,message}；请求含凭据，不记录也不回显提供方原文。
+// 设置页的「测试配置」：共享层会阻塞网络最多约 15 秒，所以放在工作线程上。promise resolve 的是
+// 共享 C ABI 的标准信封 `{ok,value:{ok,message}}`（请求本身失败时 `{ok:false,error}`）：凭据结论在内层
+// `value.ok`/`value.message`，只读外层会把每次凭据失败都当成成功。请求含凭据，不记录也不回显提供方原文。
 static napi_value TestApiCredential(napi_env env, napi_callback_info info) {
     return queueRequest(env, info, msime_client_test_api_credential, "MSIME API credential test");
 }

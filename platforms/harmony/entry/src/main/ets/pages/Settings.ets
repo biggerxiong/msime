@@ -761,7 +761,12 @@ struct Settings {
     EntryAbility.onOpenPage = (link: SettingsLinkRequest): void => {
       if (this.showShuangpin) this.closeShuangpin();
       if (this.showNineKeyFlick) this.closeNineKeyFlick();
-      if (this.showTencentVoice) this.closeTencentVoice();
+      if (this.showTencentVoice) {
+        // 腾讯面板里可能还有没保存的三项凭据：不直接关掉，交给面板自己的「放弃未保存的修改？」确认，
+        // 与系统返回键走同一条路；这一次的页面跳转不执行，等用户确认离开后由键盘重新请求。
+        this.tencentBackRequest++;
+        return;
+      }
       this.bridge.openPage(link);
     };
   }

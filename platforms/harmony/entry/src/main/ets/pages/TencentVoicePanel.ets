@@ -37,15 +37,17 @@ interface ProviderUpdateReply {
   ok: boolean;
   value?: ProviderUpdateValue;
 }
-interface CredentialTestReply {
+/** 工作线程包装 resolve 的是共享 C ABI 的标准信封；凭据结论在内层 `value`，外层 `ok` 只表示这次调用本身有没有异常。 */
+interface CredentialTestEnvelope {
   ok: boolean;
-  message?: string;
+  value?: Object;
 }
 
 /** 设置页只把最新快照、共享换槽规则和工作线程测试交进来；签名和请求正文都不在这里拼。 */
 export interface TencentVoicePanelBridge {
   loadPreferences(): string;
   savePreferences(revision: number, document: string): string;
+  /** 工作线程上的凭据测试：resolve 共享 C ABI 信封 `{ok,value:{ok,message}}`，凭据结论在内层 `value`。 */
   test(request: string): Promise<string>;
   /** 只做共享签名校验，不联网；用于保存前确认三项凭据能签出地址。 */
   sign(request: string): string;
@@ -239,13 +241,15 @@ export struct TencentVoicePanel {
     this.testing = true;
     this.message = '正在测试连接…';
     try {
-      const reply: CredentialTestReply = JSON.parse(await this.bridge.test(this.testConfig())) as CredentialTestReply;
-      if (reply.ok === true) {
-        this.message = typeof reply.message === 'string' && reply.message.length > 0
-          ? reply.message : '连接成功，腾讯云语音识别凭据有效。';
+      const envelope: CredentialTestEnvelope = JSON.parse(
+        await this.bridge.test(this.testConfig())) as CredentialTestEnvelope;
+      // 只读外层 `ok` 会把任何凭据失败都当成成功：失败时外层仍是 true，结论在 `value.ok` 里。与 Android 的 `ServiceCredentialTest.api` 一样先解一层。
+      const result: Record<string, Object> | null = envelope.ok === true ? record(envelope.value) : null;
+      const message: string = result === null ? '' : text(result, 'message');
+      if (result !== null && booleanOr(result, 'ok', false)) {
+        this.message = message.length > 0 ? message : '连接成功，腾讯云语音识别凭据有效。';
       } else {
-        this.message = typeof reply.message === 'string' && reply.message.length > 0
-          ? reply.message : '测试失败，请检查凭据和网络。';
+        this.message = message.length > 0 ? message : '测试失败，请检查凭据和网络。';
       }
     } catch {
       // 不显示工作线程或系统错误的原文，它可能带地址或请求内容。
@@ -355,7 +359,8 @@ export struct TencentVoicePanel {
   private markChanged(): void {
     this.dirty = true;
     this.problem = '';
-    this.message = '尚未保存';
+    // 「尚未保存」只由 `dirty` 那一行显示；这里清掉上一条状态，避免同一句话画两遍或留着已经过期的提示。
+    this.message = '';
   }
 
   private askBack(): void {

@@ -393,7 +393,8 @@ export const tencentAsrWebsocketUrl: (request: string) => string;
 export const tencentAsrDecodeMessage: (request: string) => string;
 /**
  * 设置页的服务凭据测试，在工作线程上执行：`{service,config}` 交给共享 `msime_client_test_api_credential`，
- * 以 `{ok,message}` resolve。`voice.asr` 的腾讯配置为
+ * resolve 的是共享 C ABI 的标准信封 `{ok,value:{ok,message}}`（请求本身失败时 `{ok:false,error}`）；
+ * 凭据结论在内层 `value.ok` / `value.message`，只读外层会把失败当成成功。`voice.asr` 的腾讯配置为
  * `{provider:"tencent",app_id,secret_id,token,model,enable_itn,enable_punc}`；请求含凭据，不得记录。
  */
 export const testApiCredential: (request: string) => Promise<string>;

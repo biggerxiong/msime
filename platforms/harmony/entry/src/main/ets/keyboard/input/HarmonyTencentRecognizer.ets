@@ -3,10 +3,12 @@ import util from '@ohos.util';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import client from 'libmsimeclient.so';
 import { HarmonyPcmCapture, PcmChunkHandler } from './HarmonyPcmCapture';
+import { utf8Length } from '../Utf8';
 import { TencentCredentialPolicy, VoiceInputConfiguration } from './VoiceInputConfiguration';
 import {
   TENCENT_ASR_CHUNK_BYTES,
   TENCENT_ASR_END_MESSAGE,
+  TENCENT_ASR_MAX_MESSAGE_BYTES,
   TENCENT_ASR_MAX_MILLIS,
   TENCENT_ASR_STARTUP_TIMEOUT_MS,
   TencentAsrAudioQueue,
@@ -486,8 +488,12 @@ export class HarmonyTencentRecognizer {
   }
 
   private messageText(value: string | ArrayBuffer): string | null {
-    if (typeof value === 'string') return value.length > 0 ? value : null;
-    if (!(value instanceof ArrayBuffer) || value.byteLength === 0 || value.byteLength > 1048576) {
+    // 文本帧也先按共享解码器的 1 MiB 上限拒绝：把整段超长字符串交给下游会先占住内存再去校验。
+    if (typeof value === 'string') {
+      return value.length > 0 && utf8Length(value) <= TENCENT_ASR_MAX_MESSAGE_BYTES ? value : null;
+    }
+    if (!(value instanceof ArrayBuffer) || value.byteLength === 0
+      || value.byteLength > TENCENT_ASR_MAX_MESSAGE_BYTES) {
       return null;
     }
     try {
