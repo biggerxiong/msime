@@ -682,6 +682,8 @@ struct Settings {
   @State private customRefresh: number = 0;
   @State private customBackRequest: number = 0;
   @State private tencentBackRequest: number = 0;
+  /** 腾讯面板打开期间被拦下的页面跳转，等面板关闭（用户放弃未保存的修改）后补上。 */
+  private pendingLink: SettingsLinkRequest | null = null;
   @State private showNineKeyFlick: boolean = false;
   @State private flickRefresh: number = 0;
   // 这一次弹窗是否必须做出选择：首次启动和隐私政策更新后的弹窗不能用返回手势关掉，从「隐私」页重新打开的可以。
@@ -763,7 +765,9 @@ struct Settings {
       if (this.showNineKeyFlick) this.closeNineKeyFlick();
       if (this.showTencentVoice) {
         // 腾讯面板里可能还有没保存的三项凭据：不直接关掉，交给面板自己的「放弃未保存的修改？」确认，
-        // 与系统返回键走同一条路；这一次的页面跳转不执行，等用户确认离开后由键盘重新请求。
+        // 与系统返回键走同一条路。这次跳转先记下，用户离开面板时（确认放弃或本来就没有改动）再补上，
+        // 否则这一次页面跳转会永久丢失。
+        this.pendingLink = link;
         this.tencentBackRequest++;
         return;
       }
@@ -814,6 +818,10 @@ struct Settings {
   private closeTencentVoice(): void {
     this.showTencentVoice = false;
     this.bridge.refreshPreferencesIfChanged(true);
+    // 面板打开期间被拦下的页面跳转在这里补上，用户离开面板后仍然去到原本要去的设置页。
+    const link: SettingsLinkRequest | null = this.pendingLink;
+    this.pendingLink = null;
+    if (link !== null) this.bridge.openPage(link);
   }
 
   /** 系统返回先退出原生面板，再走已有页面历史；无处可退时交给系统。 */

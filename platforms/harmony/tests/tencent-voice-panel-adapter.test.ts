@@ -135,7 +135,7 @@ function credentialReply(outerOk: boolean, value: Object | undefined): string {
 }
 
 const settingsSource = require("fs").readFileSync(
-  "platforms/harmony/entry/src/main/ets/pages/Settings.ets",
+  `${__dirname}/../../../platforms/harmony/entry/src/main/ets/pages/Settings.ets`,
   "utf8",
 );
 const openPageMarker = "EntryAbility.onOpenPage = (link: SettingsLinkRequest): void => {";
@@ -150,6 +150,19 @@ const createOpenPage = new Function(
   "EntryAbility",
   `return function open(link) {${openPageBody}\n};`,
 ) as (entry: Object) => (this: Object, link: Object) => void;
+const closeMarker = "private closeTencentVoice(): void {";
+const closeStart = settingsSource.indexOf(closeMarker);
+check(closeStart >= 0, "没有找到 Settings.closeTencentVoice 接线");
+const closeEnd = settingsSource.indexOf("\n  }\n", closeStart + closeMarker.length);
+check(closeEnd > closeStart, "Settings.closeTencentVoice 接线没有闭合");
+const closeBody = settingsSource.slice(closeStart + closeMarker.length, closeEnd);
+// 方法体是 TypeScript（有类型标注），先按 Node 的类型擦除再当普通函数执行。
+const closeCompiled = require("module").stripTypeScriptTypes(
+  `function closeTencentVoiceImpl() {${closeBody}\n}`,
+);
+const closeTencentVoice = new Function(
+  `${closeCompiled}; return closeTencentVoiceImpl;`,
+)() as (this: OpenPageHost) => void;
 
 interface OpenPageHost {
   showShuangpin: boolean;
@@ -158,9 +171,13 @@ interface OpenPageHost {
   tencentBackRequest: number;
   closedShuangpin: number;
   opened: Object[];
+  pendingLink: Object | null;
   closeShuangpin(): void;
   closeNineKeyFlick(): void;
-  bridge: { openPage(link: Object): void };
+  bridge: {
+    openPage(link: Object): void;
+    refreshPreferencesIfChanged(force: boolean): void;
+  };
 }
 
 function openPageHost(tencentOpen: boolean): OpenPageHost {
@@ -171,6 +188,7 @@ function openPageHost(tencentOpen: boolean): OpenPageHost {
     tencentBackRequest: 0,
     closedShuangpin: 0,
     opened: [],
+    pendingLink: null,
     closeShuangpin(): void {
       host.closedShuangpin += 1;
     },
@@ -179,13 +197,14 @@ function openPageHost(tencentOpen: boolean): OpenPageHost {
       openPage: (link: Object): void => {
         host.opened.push(link);
       },
+      refreshPreferencesIfChanged: (_force: boolean): void => {},
     },
   };
   return host;
 }
 
 const recognizerSource = require("fs").readFileSync(
-  "platforms/harmony/entry/src/main/ets/keyboard/input/HarmonyTencentRecognizer.ets",
+  `${__dirname}/../../../platforms/harmony/entry/src/main/ets/keyboard/input/HarmonyTencentRecognizer.ets`,
   "utf8",
 );
 const messageTextMethod = slice(
@@ -312,6 +331,13 @@ async function main(): Promise<void> {
     check(tencent.tencentBackRequest === 1, "外链到达时走与返回键相同的未保存确认");
     check(tencent.showTencentVoice === true, "不直接关掉腾讯面板");
     check(tencent.opened.length === 0, "面板在上面时不在它背后切页");
+    check(tencent.pendingLink !== null, "被拦下的页面跳转先记下来");
+    const blockedLink = tencent.pendingLink;
+    closeTencentVoice.call(tencent);
+    check(tencent.showTencentVoice === false, "离开面板后关闭它");
+    check(tencent.opened.length === 1 && tencent.opened[0] === blockedLink,
+      "确认离开后补上原本的页面跳转");
+    check(tencent.pendingLink === null, "补过之后不再重复跳转");
 
     const plain = openPageHost(false);
     open.call(plain, { page: "voice", target: null });
