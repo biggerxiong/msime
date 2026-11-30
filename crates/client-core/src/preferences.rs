@@ -5668,6 +5668,31 @@ pub fn valid_tencent_secret_id(value: &str, allow_empty: bool) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
+/// 腾讯云 `SecretKey` 的共享校验：先 `trim`，有界、单行、不是掩码占位且为 ASCII。
+/// 设置页预检、偏好校验和签名前的纯校验共用这一份，避免三处各写一套字符规则。
+pub fn valid_tencent_secret_key(value: &str, allow_empty: bool) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return allow_empty;
+    }
+    value.len() <= 8192
+        && crate::text::is_bounded_text(value, 8192)
+        && value.is_ascii()
+        && !value.starts_with('<')
+        && !value.bytes().all(|byte| byte == b'*')
+}
+
+/// 腾讯云模型名的共享校验：`trim` 后空表示回退默认模型；否则最多 128 个 ASCII 字节，
+/// 只允许字母、数字、点、下划线和短横线。语法正确不代表账号已开通这个模型。
+pub fn valid_tencent_model(value: &str) -> bool {
+    let value = value.trim();
+    value.is_empty()
+        || (value.len() <= 128
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')))
+}
+
 /// Persisted recognition provider identifiers. Hosts expose only the providers they implement: `system` is the platform speech adapter, not a cloud profile, and `local` is an installed on-device sherpa-onnx model directory named by `asr_model_path`, which needs a host built with the recognizer behind it.
 pub const ASR_PROVIDERS: [&str; 13] = [
     "doubao",
@@ -6048,12 +6073,21 @@ impl Preferences {
         {
             return Err(PreferencesError::InvalidNetwork);
         }
-        if !ASR_PROVIDERS.contains(&self.voice_input.asr_provider.as_str())
-            || !POLISH_PROVIDERS.contains(&self.voice_input.polish_provider.as_str())
-            || !valid_model_path(&self.voice_input.asr_model_path)
-            || !valid_model_mirror(&self.voice_input.asr_model_mirror)
-            || !valid_tencent_app_id(&self.voice_input.tencent_app_id, true)
-            || !valid_tencent_secret_id(&self.voice_input.tencent_secret_id, true)
+        let voice = &self.voice_input;
+        if !ASR_PROVIDERS.contains(&voice.asr_provider.as_str())
+            || !POLISH_PROVIDERS.contains(&voice.polish_provider.as_str())
+            || !valid_model_path(&voice.asr_model_path)
+            || !valid_model_mirror(&voice.asr_model_mirror)
+            || !valid_tencent_app_id(&voice.tencent_app_id, true)
+            || !valid_tencent_secret_id(&voice.tencent_secret_id, true)
+            // 腾讯的 SecretKey 与模型只在选中腾讯时校验；空值仍可逐项保存，由运行时报告配置不完整。
+            || (voice.asr_provider == "tencent"
+                && (!valid_tencent_secret_key(&voice.asr_token, true)
+                    || voice
+                        .asr_tokens
+                        .get("tencent")
+                        .is_some_and(|token| !valid_tencent_secret_key(token, true))
+                    || !valid_tencent_model(&voice.asr_model)))
         {
             return Err(PreferencesError::InvalidVoiceInput);
         }

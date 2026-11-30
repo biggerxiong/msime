@@ -2121,6 +2121,45 @@ fn tencent_voice_credentials_follow_the_signing_rules() {
     let document = serde_json::to_value(configured(app_id, secret_id)).unwrap();
     assert_eq!(document["voice_input"]["tencent_app_id"], app_id);
     assert_eq!(document["voice_input"]["tencent_secret_id"], secret_id);
+
+    // 选中腾讯时 SecretKey 与模型也按共享语法校验；空值仍允许逐项保存。
+    let with_tencent_fields = |token: &str, model: &str| {
+        let mut preferences = configured(app_id, secret_id);
+        preferences.voice_input.asr_token = token.into();
+        preferences.voice_input.asr_model = model.into();
+        preferences
+    };
+    assert!(with_tencent_fields("", "").validate().is_ok());
+    assert!(with_tencent_fields("syntheticSecretKey", "16k_zh")
+        .validate()
+        .is_ok());
+    for token in ["***", "密钥", "key\nvalue"] {
+        assert!(
+            matches!(
+                with_tencent_fields(token, "").validate(),
+                Err(PreferencesError::InvalidVoiceInput)
+            ),
+            "{token:?} should be rejected"
+        );
+    }
+    let long_model = "x".repeat(129);
+    for model in ["bad model", "模型", "bad/model", long_model.as_str()] {
+        assert!(
+            matches!(
+                with_tencent_fields("syntheticSecretKey", model).validate(),
+                Err(PreferencesError::InvalidVoiceInput)
+            ),
+            "{model:?} should be rejected"
+        );
+    }
+    let mut slot = with_tencent_fields("", "16k_zh");
+    slot.voice_input
+        .asr_tokens
+        .insert("tencent".into(), "***".into());
+    assert!(matches!(
+        slot.validate(),
+        Err(PreferencesError::InvalidVoiceInput)
+    ));
 }
 
 #[test]

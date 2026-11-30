@@ -33,19 +33,13 @@ const MAX_MESSAGE_BYTES: usize = 1_048_576;
 
 /// `SecretKey` 的共享校验：先 `trim`，满足凭据的通用可用性（有界、单行、不是掩码占位）且为 ASCII。
 pub fn valid_secret_key(value: &str) -> bool {
-    let value = value.trim();
-    crate::credential::usable_token(value) && value.is_ascii()
+    msime_client_core::preferences::valid_tencent_secret_key(value, false)
 }
 
 /// 腾讯云模型名的共享校验：`trim` 后空表示回退默认模型；否则最多 128 个 ASCII 字节，
 /// 只允许字母、数字、点、下划线和短横线。语法正确不代表账号已开通这个模型。
 pub fn valid_model(value: &str) -> bool {
-    let value = value.trim();
-    value.is_empty()
-        || (value.len() <= 128
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')))
+    msime_client_core::preferences::valid_tencent_model(value)
 }
 
 /// 腾讯云配置的纯校验：按 AppID、SecretID、SecretKey、模型的顺序返回第一个问题，
@@ -372,9 +366,10 @@ mod tests {
     use super::*;
     use base64::Engine as _;
 
-    /// 腾讯云《实时语音识别 WebSocket 接口》文档给出的签名示例。
-    const DOCUMENT_SIGNATURE_TEXT: &str = "asr.cloud.tencent.com/asr/v2/125922***?engine_model_type=16k_zh&expired=1673494772&needvad=1&nonce=1673408372&secretid=*****Qq1zhZMN8dv0******&timestamp=1673408372&voice_format=1&voice_id=c64385ee-3e5c-4fc5-bbfd-7c71addb35b0";
-    const DOCUMENT_SECRET_KEY: &str = "*****SkqpeHgqmSz*****";
+    /// 腾讯云文档示例在仓库里按凭据脱敏保存，只作为 HMAC 输入的回归向量；它不能证明签名
+    /// 原文与线上服务一致，因此下面另有一条 RFC 2202 的独立已知答案。
+    const REDACTED_DOCUMENT_SIGNATURE_TEXT: &str = "asr.cloud.tencent.com/asr/v2/125922***?engine_model_type=16k_zh&expired=1673494772&needvad=1&nonce=1673408372&secretid=*****Qq1zhZMN8dv0******&timestamp=1673408372&voice_format=1&voice_id=c64385ee-3e5c-4fc5-bbfd-7c71addb35b0";
+    const REDACTED_DOCUMENT_SECRET_KEY: &str = "*****SkqpeHgqmSz*****";
 
     #[test]
     fn model_and_configuration_issues_are_syntax_only() {
@@ -426,16 +421,34 @@ mod tests {
     }
 
     #[test]
-    fn document_signature_vector_matches() {
+    fn redacted_document_signature_vector_matches() {
         let digest = hmac_sha1(
-            DOCUMENT_SECRET_KEY.as_bytes(),
-            DOCUMENT_SIGNATURE_TEXT.as_bytes(),
+            REDACTED_DOCUMENT_SECRET_KEY.as_bytes(),
+            REDACTED_DOCUMENT_SIGNATURE_TEXT.as_bytes(),
         );
         let encoded = base64::engine::general_purpose::STANDARD.encode(digest);
         assert_eq!(encoded, "G8jDQBRg1JfeBi/YnTjyjekxfDA=");
         assert_eq!(
             percent_encode_query_value(&encoded),
             "G8jDQBRg1JfeBi%2FYnTjyjekxfDA%3D"
+        );
+    }
+
+    /// RFC 2202 的 HMAC-SHA1 测试向量，独立验证 `hmac_sha1` 的算法实现；
+    /// 上面的文档示例被脱敏，不能单独证明签名算法正确。
+    #[test]
+    fn hmac_sha1_matches_rfc_2202() {
+        let digest = hmac_sha1(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(
+            digest,
+            [
+                0xef, 0xfc, 0xdf, 0x6a, 0xe5, 0xeb, 0x2f, 0xa2, 0xd2, 0x74, 0x16, 0xd5, 0xf1, 0x84,
+                0xdf, 0x9c, 0x25, 0x9a, 0x7c, 0x79,
+            ]
+        );
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD.encode(digest),
+            "7/zfauXrL6LSdBbV8YTfnCWafHk="
         );
     }
 
