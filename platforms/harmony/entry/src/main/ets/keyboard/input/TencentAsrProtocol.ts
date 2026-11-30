@@ -190,7 +190,7 @@ export function tencentAsrServiceFailure(code: number): TencentAsrFailure {
   return { code: code, message: `腾讯云语音识别失败（错误码 ${code}）。` };
 }
 
-/** 把录音切成 6400 字节一包，并按单调时钟每 200 ms 最多放行一包。 */
+/** 把录音切成 6400 字节一包，按计划节拍每 200 ms 放行一包；完成延迟不累积，落后一个包内允许追平。 */
 export class TencentAsrPacer {
   private nextSendAt: number = 0;
 

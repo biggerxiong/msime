@@ -323,7 +323,8 @@ async function main(): Promise<void> {
     check(busy.dialogs.length === 0 && busy.backCalls === 0, "忙碌时不弹确认也不关闭");
   }
 
-  // 外链跳转：腾讯面板开着时不能像普通面板那样直接关掉，交给与系统返回相同的确认，这次跳转不执行。
+  // 外链跳转：腾讯面板开着时不能像普通面板那样直接关掉，交给与系统返回相同的确认；
+  // 这次跳转先记下，用户离开面板时补发。
   {
     const open = createOpenPage({ onOpenPage: null });
     const tencent = openPageHost(true);

@@ -682,7 +682,10 @@ struct Settings {
   @State private customRefresh: number = 0;
   @State private customBackRequest: number = 0;
   @State private tencentBackRequest: number = 0;
-  /** 腾讯面板打开期间被拦下的页面跳转，等面板关闭（用户放弃未保存的修改）后补上。 */
+  /**
+   * 腾讯面板打开期间被拦下的页面跳转：面板关闭（用户放弃未保存的修改或本来没有改动）后补上。
+   * 后到的链接覆盖先到的；用户选「继续编辑」时保留，等真正离开面板时再补发一次。
+   */
   private pendingLink: SettingsLinkRequest | null = null;
   @State private showNineKeyFlick: boolean = false;
   @State private flickRefresh: number = 0;

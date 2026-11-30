@@ -32,7 +32,7 @@ export type TencentErrorHandler = (message: string) => void;
  * 腾讯云混元流式识别：复用键盘的 16 kHz PCM 采集、会话代次和发送队列，只在共享层
  * 给出的官方签名地址上连接。会话被允许后本地采集和 WSS 连接并行启动；业务握手前
  * 音频只进有界内存队列，不发 PCM/end，也不写盘。握手后由 `pump` 按 200 ms 一包
- * 排空，积压不突发。松手先停麦克风：没有有效音频就静默交出空完成；有音频时最多
+ * 排空，平均 1 倍速，最多追平一个包。松手先停麦克风：没有有效音频就静默交出空完成；有音频时最多
  * 等原来的 15 秒启动期限，握手成功后排空队列（含偶数尾包）再发文本 end，只有其后的
  * `final=1` 才算成功。任何时刻最多一笔 socket.send 在途，签名地址、原始回包和转写
  * 全文都不写日志、不持久化。
@@ -197,6 +197,9 @@ export class HarmonyTencentRecognizer {
     }
     if (outcome.kind === 'handshake') {
       this.clearStartupTimer();
+      // 握手刚到时不把积压连在第一批里补发：从这一刻重新起拍，第一包立即发、下一包 200 ms 后，
+      // 避免两包挤在一起被服务端按超过 1:1 实时率拒绝。
+      this.pacer.reset(this.now());
       // 松手收尾时不再启动自动排空；finish 会等这次握手并按节奏把队列和 end 发完。
       if (!this.stopping && this.pumpTimer === -1) {
         this.pumpTimer = setInterval((): void => this.pump(token), PUMP_INTERVAL_MS);
@@ -312,7 +315,7 @@ export class HarmonyTencentRecognizer {
       }
     }
     if (!this.isCurrent(token, socket) || this.settled) return;
-    // 先等可能在途的自动排空，再按一包/200 ms 补发；late data 不突发。
+    // 先等可能在途的自动排空，再按一包/200 ms 补发；平均 1 倍速，最多追平一个包。
     if (!await this.waitForSendBounded(token, socket)) {
       if (this.isCurrent(token, socket) && !this.settled) {
         await this.fail('腾讯云语音识别音频发送失败（错误码 6）。', token);
