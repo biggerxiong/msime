@@ -298,11 +298,15 @@ int main() {
             tencent_app_id_saveable(L" 1259220000 ") &&
             !tencent_app_id_saveable(L"AKID1259220000") && !tencent_app_id_saveable(L"12x") &&
             !tencent_app_id_saveable(L"\uFF11\uFF12") &&
-            !tencent_app_id_saveable(L"1" + std::wstring(64, L'2')),
+            !tencent_app_id_saveable(L"1" + std::wstring(64, L'2')) &&
+            !tencent_app_id_saveable(L"\uFEFF1259220000") &&
+            tencent_app_id_saveable(L"1259220000\u0085"),
         "the Tencent AppID rule matches the shared save validation");
   check(tencent_secret_id_saveable(L"") && tencent_secret_id_saveable(L"AKIDsynthetic_Secret-ID") &&
             !tencent_secret_id_saveable(L"AKID secret") && !tencent_secret_id_saveable(L"AKID密钥") &&
-            !tencent_secret_id_saveable(L"A" + std::wstring(256, L'K')),
+            !tencent_secret_id_saveable(L"A" + std::wstring(256, L'K')) &&
+            !tencent_secret_id_saveable(L"\uFEFFAKIDsynthetic") &&
+            tencent_secret_id_saveable(L"AKIDsynthetic\u0085"),
         "the Tencent SecretID rule matches the shared save validation");
   // 腾讯 SecretKey / 模型：共享层保存整份偏好时也会校验，设置页先就地拦住，免得保存失败后回滚。
   check(tencent_secret_key_saveable(L"") && tencent_secret_key_saveable(L"  ") &&
@@ -310,13 +314,18 @@ int main() {
             tencent_secret_key_saveable(L" synthetic secret ") &&
             !tencent_secret_key_saveable(L"密钥") && !tencent_secret_key_saveable(L"key\nvalue") &&
             !tencent_secret_key_saveable(L"***") && !tencent_secret_key_saveable(L"<placeholder>") &&
-            !tencent_secret_key_saveable(std::wstring(8193, L'k')),
+            !tencent_secret_key_saveable(std::wstring(8193, L'k')) &&
+            // 与共享层 `str::trim` 同集合：BOM 不裁掉（共享层会以非 ASCII 拒绝），U+0085 裁掉。
+            !tencent_secret_key_saveable(L"\uFEFFsynthetic") &&
+            tencent_secret_key_saveable(L"synthetic\u0085"),
         "the Tencent SecretKey rule matches the shared save validation");
   check(tencent_model_saveable(L"") && tencent_model_saveable(L"  ") &&
             tencent_model_saveable(L"Hy-ASR-3.0-preview") && tencent_model_saveable(L"16k_zh_en") &&
             !tencent_model_saveable(L"bad model") && !tencent_model_saveable(L"模型") &&
             !tencent_model_saveable(L"bad/model") &&
-            !tencent_model_saveable(L"m" + std::wstring(128, L'x')),
+            !tencent_model_saveable(L"m" + std::wstring(128, L'x')) &&
+            !tencent_model_saveable(L"\uFEFFHy-ASR-3.0-preview") &&
+            tencent_model_saveable(L"16k_zh\u0085"),
         "the Tencent model rule matches the shared save validation");
   check(polish_test_disabled(L"\u3000") && !polish_test_disabled(L"t"), "polish token");
 

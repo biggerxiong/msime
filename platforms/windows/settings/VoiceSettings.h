@@ -119,10 +119,30 @@ inline bool is_tencent_asr(std::wstring_view provider) {
   return same_provider_id(provider, L"tencent");
 }
 
+// 共享 Rust `str::trim` 使用的 Unicode White_Space 集合。腾讯凭据的共享校验按它裁剪，
+// 设置页必须用同一组字符：JS 的 `trim` 含 BOM、不含 U+0085，用它会放过 BOM 之类，
+// 让共享层拒绝整份保存、页面重读回滚，把刚粘贴的值丢掉。
+inline bool shared_whitespace(wchar_t character) {
+  return (character >= 0x09 && character <= 0x0D) || character == 0x20 || character == 0x85 ||
+         character == 0xA0 || character == 0x1680 || (character >= 0x2000 && character <= 0x200A) ||
+         character == 0x2028 || character == 0x2029 || character == 0x202F || character == 0x205F ||
+         character == 0x3000;
+}
+
+inline std::wstring_view shared_trim(std::wstring_view value) {
+  std::size_t first = 0;
+  std::size_t last = value.size();
+  while (first < last && shared_whitespace(value[first]))
+    ++first;
+  while (last > first && shared_whitespace(value[last - 1]))
+    --last;
+  return value.substr(first, last - first);
+}
+
 // 腾讯云 AppID 的可保存性：与共享层 `valid_tencent_app_id` 相同，先 `trim`，空值允许逐项保存，
 // 非空时是最多 64 字节的 ASCII 数字。设置页用它就地拦住非法输入，免得整份设置保存被偏好库拒绝后回滚。
 inline bool tencent_app_id_saveable(std::wstring_view value) {
-  const auto trimmed = js_trim(value);
+  const auto trimmed = shared_trim(value);
   if (trimmed.empty())
     return true;
   if (trimmed.size() > 64)
@@ -136,7 +156,7 @@ inline bool tencent_app_id_saveable(std::wstring_view value) {
 // 腾讯云 SecretID 的可保存性：与共享层 `valid_tencent_secret_id` 相同，先 `trim`，空值允许逐项保存，
 // 非空时是最多 256 字节的 ASCII 字母数字、下划线或短横线。
 inline bool tencent_secret_id_saveable(std::wstring_view value) {
-  const auto trimmed = js_trim(value);
+  const auto trimmed = shared_trim(value);
   if (trimmed.empty())
     return true;
   if (trimmed.size() > 256)
@@ -161,7 +181,7 @@ inline bool asr_address_editable(std::wstring_view provider) {
 // 非空时是有界、单行、ASCII 文本，且不是 `<…>` 或全 `*` 的掩码占位。设置页用它就地拦住非法输入，
 // 否则一次非法粘贴会让整份设置保存被偏好库拒绝、页面重读回滚，把刚填的密钥丢掉。
 inline bool tencent_secret_key_saveable(std::wstring_view value) {
-  const auto trimmed = js_trim(value);
+  const auto trimmed = shared_trim(value);
   if (trimmed.empty())
     return true;
   if (utf8_length(trimmed) > 8192)
@@ -179,7 +199,7 @@ inline bool tencent_secret_key_saveable(std::wstring_view value) {
 // 腾讯云模型名的可保存性：与共享层 `valid_tencent_model` 相同，先 `trim`，空值回退默认模型，
 // 非空时最多 128 个 ASCII 字节，只允许字母、数字、点、下划线和短横线。模型存错会让整条腾讯云识别不可用。
 inline bool tencent_model_saveable(std::wstring_view value) {
-  const auto trimmed = js_trim(value);
+  const auto trimmed = shared_trim(value);
   if (trimmed.empty())
     return true;
   if (trimmed.size() > 128)

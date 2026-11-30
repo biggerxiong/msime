@@ -396,9 +396,10 @@ private:
     const auto endpoint = config.at("endpoint").get<std::string>(); const bool websocket = asr && (provider == "doubao" || tencent);
     const auto accepted = theme_data::value(theme_data::response(msime_client_voice_endpoint_issue(reinterpret_cast<const uint8_t*>(endpoint.data()), endpoint.size(), websocket)));
     if (!accepted || !accepted->value("accepted", false)) return false;
-    // 腾讯的 AppID / SecretID 与共享层的保存校验同一套规则：就地拦住，免得整份设置保存被偏好库拒绝后重读。
+    // 腾讯的 AppID / SecretID / 模型与共享层的保存校验同一套规则：就地拦住，免得整份设置保存被偏好库拒绝后重读。
     if (tencent && (!voice::tencent_app_id_saveable(control_text::wide(text(tencent_app_id))) ||
-                    !voice::tencent_secret_id_saveable(control_text::wide(text(tencent_secret_id)))))
+                    !voice::tencent_secret_id_saveable(control_text::wide(text(tencent_secret_id))) ||
+                    !voice::tencent_model_saveable(control_text::wide(text(asr_model)))))
       return false;
     std::vector<std::string> credentials{config.at("token").get<std::string>()};
     if (asr && provider == "doubao") credentials.push_back(text(asr_app_key));
