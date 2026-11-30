@@ -30,7 +30,7 @@ Status: implemented
 | Linux | 私有 `voice-provider.json`（`asr.provider:"tencent"` 与 `app_id`/`secret_id`/`token`），服务在 `platforms/linux/scripts/msime-linux-voice-provider` 与 `msime_voice_tencent.py` | Tauri 设置页只读识别并保留已有条目；IBus/Fcitx5 没有最终结果不上屏；缺 host API 固定提示；300 秒。 |
 | Android | 原生语音设置 `platforms/android/java/app/msime/android/home/VoicePage.java` 与 `TencentVoiceSettingsRows.java` | 三项凭据；流式会话在 `TencentAsrCodec`/`DoubaoStreamSession`；JNI 外层序列化壳与 1 MiB 原始消息分开；300 秒。 |
 | iOS | 原生「语音」设置（`platforms/ios/App/Sources/settings/FeatureSettingsViews.swift`、`App/Services/CustomService.swift`）与 `TencentVoiceClient.swift` | SecretKey 存钥匙串腾讯专有 scope；只走流式，不能退成整段上传；保留现有 60 秒听写上限。 |
-| HarmonyOS | 设置应用顶部「腾讯云语音」ArkUI 面板（`platforms/harmony/entry/src/main/ets/pages/TencentVoicePanel.ets`）与键盘 `HarmonyTencentRecognizer.ets` | 只配置三项凭据和两个开关，不新增 WebView 桥接；采集与握手并行、本机有界缓存、未握手不发；300 秒；`.ets` 未在本机 DevEco SDK 构建，TS 回归不等于 HAP。 |
+| HarmonyOS | 设置应用顶部「腾讯云语音」ArkUI 面板（`platforms/harmony/entry/src/main/ets/pages/TencentVoicePanel.ets`）与键盘 `HarmonyTencentRecognizer.ets` | 只配置三项凭据、模型和两个开关，不新增 WebView 桥接；采集与握手并行、本机有界缓存、未握手不发；300 秒；`.ets` 未在本机 DevEco SDK 构建，TS 回归不等于 HAP。 |
 | 共享 React | `packages/ui/src/voice/voice-provider-catalog.json` | 导出时跳过 `tencent`，已选时只显示一个禁用的当前项；不新增面板或设置。 |
 
 ### 有效值与只读边界
@@ -95,7 +95,7 @@ Android 运行时经 `msime_client_mobile_voice_configuration` 使用同一个 R
 - **共享 Rust / C ABI**：`msime-client-providers --lib tencent` 19 项、真实 `msime-host-api --lib tencent_asr_ffi` 1 项通过；用实际静态 `.a` 链接的 C++ 检查覆盖 1 MiB 原始消息、序列化外壳和配置校验；`export_voice_provider_catalog -- --check` 与 `cargo fmt` 通过。
 - **macOS**：`DoubaoVoiceRequestTest.mm` 定义 `MSIME_TENCENT_VOICE_TESTING` 并链接真实 Rust 静态库，运行本机 Python WebSocket `doubao_voice_fixture.py` 通过，覆盖握手前禁发、末包→end、final/超时/取消；设置/路由的独立原生用例通过。最终夹具用 `useKeychain:NO` 完全隔离：测试不能读写用户钥匙串，否则结果会依赖本机登录状态并可能留下私有数据；这组测试没有记录任何用户钥匙串数据或私有状态。未做完整安装和 UI。
 - **Android**：SDK 35 / JDK 17 定向构建后，JVM `DoubaoStreamSessionSmoke`、`VoiceFailurePolicySmoke` 通过；设备回归源码完成编译并包含真实 JNI 调用，但没有 NDK/.so，也没有 adb 设备执行。
-- **iOS**：短超时替身测试里的真实生产 client harness 通过；Swift Simulator SDK typecheck、项目格式检查通过。没有跑 XCTest 或 iOS 运行时。
+- **iOS**：短超时替身测试里的真实生产 client harness 通过；Swift Simulator SDK typecheck、项目格式检查通过。没有跑 XCTest 或 iOS 运行时。**注意：这条首轮记录有误**，当时 App target 的 `KeyboardVoicePublisher` switch 没覆盖新增的 `.tencent`，真实源码 typecheck 实际会失败；修复轮的第三段记录补了修复、重跑和新的 C ABI 信封测试。
 - **HarmonyOS**：两项定向 TS 测试、`test-harmony-arkts-subset.py`（74 个文件）通过。没有跑真实 DevEco HAP。
 - **Windows**：便携设置测试通过；Windows 本机（不是 Windows 7 真机）用 Python 合成 TLS 夹具和 `windows7-websocket-runtime` 测试客户端通过启动、空头文字握手和文本分片。仍未运行 Windows 7 真二进制/WSS 或 WinUI 完整编译。
 
@@ -112,3 +112,16 @@ Android 运行时经 `msime_client_mobile_voice_configuration` 使用同一个 R
 未跑：Windows 的 `DoubaoAsrClient.cpp`、`Windows7WebSocket.h`、设置页 `main.cpp` 都没有编译（前者需要 vcpkg 的 curl/nlohmann 与 Win7 目标，后者是 WinUI）；`windows7-websocket-runtime` 与 `windows-voice-settings` 的 Windows 构建、iOS XCTest、HarmonyOS HAP 都未运行；腾讯静音 30 秒是否真的不再断线需真实账号与麦克风验证。
 
 未覆盖：iOS XCTest 与 iOS 运行时；Android 设备测试、完整 APK 与 Gradle `VoicePage`；Windows 7 真二进制/WSS 与 WinUI 完整编译；HarmonyOS HAP；macOS 完整安装与 UI；Tauri Linux 模块的 Rust 测试；真实腾讯云账号和六平台实际装机、麦克风、目标应用截图。
+
+### 第三轮修复（code review 后）
+
+review 发现了首轮验证没有覆盖的问题，本轮按平台修复，仍未把“定向测试/本机夹具”当成真机验收：
+
+- **iOS**：`KeyboardVoicePublisher` 与 `KeyboardVoicePublisherTests` 的 switch 补上 `.tencent`（腾讯只能 App 内流式，不发布给键盘直录）；用真实 `CustomService.swift`、`TencentVoiceClient.swift`、`KeyboardVoicePublisher.swift` 和 iOS 17 Simulator SDK 重跑 `swiftc -typecheck`，通过。另补三条链接真实 `libmsime_host_api` 的 C ABI 信封测试（签名 URL、decode、凭据测试），不只测替身 codec。仍未跑 Xcode 构建与 XCTest。
+- **HarmonyOS**：面板「测试连接」先解共享 C ABI 的 `{ok,value:{ok,message}}` 外层信封再读凭据结论（此前只读外层，任何失败都显示成功）；重复的「尚未保存」只保留 `dirty` 那一行；外链跳转不再绕过未保存确认；文本帧也按 1 MiB 拒绝。新增 `tests/tencent-voice-panel-adapter.test.ts`，节点下 68 个 TS 测试通过、`test-harmony-*.py` 58 个通过（Python 3.12）。HAP 仍未构建。
+- **Windows**：Win7 `VoiceForm` 的令牌读写改用与 Server/WinUI 相同的策略（分槽优先、大小写不敏感、清空删所有别名），provider 判断也大小写不敏感；`tencent_end_sent_` 改为 end 写成功后才置位，并新增“写期间到达的 final 先扣住、写失败丢弃”的状态；Win7 腾讯两行接进条件行机制、WinUI 的 AppID/SecretID 加行内校验。`test-windows-native-run.py` 160 项通过，`voice_settings.cpp`、`provider_token.cpp`、`voice_session_policy.cpp`、`routing.cpp` 本机通过；WinUI/Win7 代码仍未编译，Win7 真机/WSS 未验收。
+- **Android**：设置页的润色状态改回共享解析（此前 Java 只读平坦 `polish_endpoint/model/token`，会误报“配置不完整”；腾讯分支会本地现签一条地址后立即丢弃，不联网、不显示、不缓存，也不写文件）；腾讯 4000 单独归为 `PACKET` 并给“音频发送异常，请重试”，不再复用“请缩短录音”；模型行加共享同款校验；腾讯云改为业务握手后才启动 `AudioRecord`，避免握手期缓冲积压和松手丢尾。JVM 冒烟在临时桩上编译并运行 `DoubaoStreamSessionSmoke`、`VoiceFailurePolicySmoke`（含突变验证）通过；`home/`、Gradle 与设备仍未跑。
+- **Linux**：README 的 partial/缺失依赖摘要与腾讯例外、`host_api` 对齐；`clear_voice_in` 与 `save_voice_in` 一样拒绝腾讯条目；新增对应 Rust 测试；涉及的新增/修改注释改为中文。`tencent_stream.py` 20 项、`local_stream.py` 16 项、`provider_catalog.py` 2 项、`provider_request_format.py` 6 项等本机通过；Tauri Linux 模块和 ctest 未在本机运行。
+- **共享 Rust**：`Preferences::validate` 在选中腾讯时校验 SecretKey（平坦值与 `asr_tokens.tencent`）和模型语法，三处共用 `client-core` 的同一组规则；HMAC-SHA1 补 RFC 2202 已知答案，文档示例测试改名为“脱敏回归向量”，不再暗示它验证了线上签名原文。`cargo fmt --check`、`msime-client-providers` 全量 lib 测试、腾讯定向测试、`voice_provider_settings`、`host-api` 信封测试、`input-runtime` detail 测试与 `export_voice_provider_catalog -- --check` 通过。
+
+仍未验证：iOS Xcode 构建/XCTest、Android Gradle/`android-device-pr`/模拟器、HarmonyOS HAP、Windows WinUI/Win7 完整编译与真机、macOS CMake/CTest/安装 UI、Web Vitest、完整 `verify-local.sh --quick`、真实腾讯云账号与麦克风。界面改动仍没有改前/改后截图；这些必须在 PR 级门禁和真机验收里补齐，不能由本段替代。
