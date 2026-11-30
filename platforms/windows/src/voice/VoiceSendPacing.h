@@ -1,5 +1,5 @@
 #pragma once
-// 腾讯云实时流式的发送档期。放在纯头文件里，由 DoubaoAsrClient 使用、voice_session_policy.cpp
+// 腾讯云实时流式的发送档期。放在纯头文件里，由 DoubaoAsrClient 使用、tests/voice/voice_send_pacing.cpp
 // 在便携门禁里直接验证，不需要 Windows 构建或真实网络。
 
 #include <chrono>

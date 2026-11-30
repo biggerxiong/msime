@@ -573,6 +573,7 @@ class TencentConfigTest(unittest.TestCase):
         entry["secret_id"] = "\u3000AKIDsyntheticSecretId\u3000"
         entry["token"] = "\u0085syntheticSecretKey\u00a0"
         entry["model"] = "\u3000Hy-ASR-3.0-preview\u0085"
+        entry["endpoint"] = "\u0085" + tencent.DEFAULT_ENDPOINT + "\u3000"
         loaded = voice.load_config(self.write(document))
         trimmed = loaded["asr_profiles"]["tencent"]
         self.assertEqual(trimmed["app_id"], "1259220000")

@@ -1771,6 +1771,7 @@ mod tests {
         entry["secret_id"] = Value::String("\u{3000}AKIDsyntheticSecretId\u{3000}".into());
         entry["token"] = Value::String("\u{85}syntheticSecretKey\u{a0}".into());
         entry["model"] = Value::String("\u{3000}Hy-ASR-3.0-preview\u{85}".into());
+        entry["endpoint"] = Value::String(format!("\u{85}{DEFAULT_ENDPOINT}\u{3000}"));
         assert_eq!(validate_tencent_entry(&entry), Ok(()));
     }
 

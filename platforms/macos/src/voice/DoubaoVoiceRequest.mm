@@ -15,7 +15,7 @@ namespace {
 constexpr std::size_t kDoubaoChunkSamples = 3200; // 200 ms at 16 kHz.
 constexpr NSUInteger kDoubaoResponseLimit = 1024 * 1024;
 constexpr NSUInteger kDoubaoQueuedBytesLimit = 320000;
-// 腾讯云握手最长 10 秒，握手期间不发送；队列要覆盖握手期限再加一秒，不能和期限刚好一样。
+// 腾讯云握手最长 10 秒，握手期间不发送；队列留出覆盖握手期限的余量，不能和期限刚好一样。
 constexpr NSUInteger kTencentQueuedBytesLimit = 16000 * 2 * 16; // 16 秒 PCM
 
 // 发送背压不是录音格式问题：队列满说明上行太慢，不能报成“录音格式无效”。
@@ -721,9 +721,10 @@ void MSIMESetTencentVoiceTestEndSendDelay(NSTimeInterval seconds) { MSIMETencent
                     return NO;
                 }
                 _queuedBytes += tail.length;
-                if (_queuedBytes > kDoubaoQueuedBytesLimit) {
-                    if (error) *error = TencentFailure();
-                    [self deliver:nil final:YES error:TencentFailure()];
+                if (_queuedBytes > kTencentQueuedBytesLimit) {
+                    NSString *message = @"网络发送过慢，连接中断，请重试。";
+                    if (error) *error = TencentFailure(message);
+                    [self deliver:nil final:YES error:TencentFailure(message)];
                     return NO;
                 }
                 [_outbox addObject:[[NSURLSessionWebSocketMessage alloc] initWithData:tail]];

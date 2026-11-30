@@ -166,6 +166,7 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
     BOOL _busy;
     BOOL _saving;
     BOOL _pendingClose;
+    NSString *_loadedModelTitle;
     NSUInteger _generation;
 }
 
@@ -327,6 +328,7 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
                 owner->_secretID.stringValue = secretID;
                 owner->_secretKey.stringValue = secretKey;
                 [owner setModelChoices:model];
+                owner->_loadedModelTitle = owner->_model.titleOfSelectedItem ?: @"";
                 owner->_status.stringValue = snapshot ? @"" : @"读取设置失败。";
                 owner->_status.textColor = snapshot ? NSColor.secondaryLabelColor : NSColor.systemRedColor;
                 [owner updateControls];
@@ -424,9 +426,22 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
     return [VoiceText(voice[@"asr_provider"]) isEqual:@"tencent"];
 }
 
+// 关闭前重新读一次磁盘上的 provider：另一个窗口（「其他语音设置…」）可能已经把服务切走，
+// 只信打开窗口时的 _snapshot 会在关窗时把服务又切回腾讯、覆盖刚保存的模型。
+- (BOOL)currentTencentSelected {
+    if (!_directory.isAbsolutePath) return [self tencentSelected];
+    NSDictionary *latest = [MSIMEClientSession loadPreferencesInDirectory:_directory error:nil];
+    NSDictionary *preferences = [latest[@"preferences"] isKindOfClass:NSDictionary.class]
+        ? latest[@"preferences"] : nil;
+    NSDictionary *voice = [preferences[@"voice_input"] isKindOfClass:NSDictionary.class]
+        ? preferences[@"voice_input"] : nil;
+    if (!voice) return [self tencentSelected];
+    return [VoiceText(voice[@"asr_provider"]) isEqual:@"tencent"];
+}
+
 // 和磁盘上的快照比较，判断关闭时有没有没保存的编辑。空的 SecretKey 框表示删除文档里已保存
-// 的腾讯 SecretKey（与保存语义一致）；模型只在当前服务就是腾讯时比较，别的服务的 asr_model
-// 不是腾讯的模型。
+// 的腾讯 SecretKey（与保存语义一致）；模型与打开窗口时选中的那一项比较，不用当前服务的
+// asr_model，免得别的服务换模型时被误判成腾讯的编辑。
 - (BOOL)hasUnsavedEdits {
     if (!_snapshot) return NO;
     NSDictionary *preferences = [_snapshot[@"preferences"] isKindOfClass:NSDictionary.class]
@@ -437,22 +452,23 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
     NSString *storedSecretKey = [slots[@"tencent"] isKindOfClass:NSString.class] ? slots[@"tencent"] : @"";
     if (!storedSecretKey.length && [VoiceText(voice[@"asr_provider"]) isEqual:@"tencent"])
         storedSecretKey = VoiceText(voice[@"asr_token"]);
-    BOOL dirty = ![TrimmedVoiceText(_appID.stringValue) isEqual:VoiceText(voice[@"tencent_app_id"])]
-        || ![TrimmedVoiceText(_secretID.stringValue) isEqual:VoiceText(voice[@"tencent_secret_id"])]
-        || ![TrimmedVoiceText(_secretKey.stringValue) isEqual:TrimmedVoiceText(storedSecretKey)];
-    if (![self tencentSelected]) return dirty;
-    NSString *storedModel = VoiceText(voice[@"asr_model"]);
-    NSString *expectedModel = storedModel.length ? storedModel : msime::voice::MSIMETencentDefaultModel();
-    return dirty || ![TrimmedVoiceText(_model.titleOfSelectedItem) isEqual:expectedModel];
+    BOOL dirty = ![TrimmedVoiceText(_appID.stringValue)
+            isEqual:TrimmedVoiceText(VoiceText(voice[@"tencent_app_id"]))]
+        || ![TrimmedVoiceText(_secretID.stringValue)
+            isEqual:TrimmedVoiceText(VoiceText(voice[@"tencent_secret_id"]))]
+        || ![TrimmedVoiceText(_secretKey.stringValue) isEqual:TrimmedVoiceText(storedSecretKey)]
+        || ![TrimmedVoiceText(_model.titleOfSelectedItem) isEqual:TrimmedVoiceText(_loadedModelTitle)];
+    return dirty;
 }
 
 - (BOOL)confirmDiscardWithReason:(NSString *)reason {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.messageText = @"放弃未保存的修改？";
     alert.informativeText = reason;
-    [alert addButtonWithTitle:@"放弃修改"];
+    // 与 AppearancePreferences 的约定一致：取消在前，Return 不会触发破坏性按钮。
     [alert addButtonWithTitle:@"继续编辑"];
-    return [alert runModal] == NSAlertFirstButtonReturn;
+    [alert addButtonWithTitle:@"放弃修改"];
+    return [alert runModal] == NSAlertSecondButtonReturn;
 }
 
 // 当前服务就是腾讯时，关闭窗口把有改动、且校验通过的编辑提交掉，不静默丢弃刚粘贴的三项凭据；
@@ -466,13 +482,13 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
             // 在途保存完成后再关；失败时回调会取消这次关闭请求。
             _pendingClose = YES;
         } else {
-            _status.stringValue = @"正在测试连接，请稍候再关闭。";
+            _status.stringValue = @"正在读取或测试设置，请稍候再关闭。";
             _status.textColor = NSColor.secondaryLabelColor;
         }
         return NO;
     }
     if (![self hasUnsavedEdits]) return YES;
-    if (![self tencentSelected]) {
+    if (![self currentTencentSelected]) {
         return [self confirmDiscardWithReason:
             @"当前使用其他识别服务；关闭这个窗口会丢弃刚填写的腾讯云修改，不会切换识别服务。"];
     }
@@ -555,6 +571,7 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
                 owner->_secretID.stringValue = secretID;
                 owner->_secretKey.stringValue = secretKey;
                 [owner setModelChoices:savedModel.length ? savedModel : model];
+                owner->_loadedModelTitle = owner->_model.titleOfSelectedItem ?: @"";
                 BOOL complete = appID.length && secretID.length && secretKey.length;
                 owner->_status.stringValue = complete
                     ? @"已保存并使用腾讯云语音识别。"
