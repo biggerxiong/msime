@@ -775,7 +775,8 @@ void DoubaoAsrClient::RunTencent()
 
     std::vector<std::uint8_t> pending;
     auto next_send = std::chrono::steady_clock::now();
-    constexpr auto kChunkInterval = std::chrono::milliseconds(200);
+    // 一包 6400 字节 = 200 ms（16 kHz 单声道 16 位）；间隔从块大小推出，不另写一份。
+    constexpr auto kChunkInterval = std::chrono::milliseconds(kPcmChunkBytes / 32);
     bool end_sent = false;
     for (;;)
     {
@@ -840,8 +841,7 @@ void DoubaoAsrClient::RunTencent()
                 pending_bytes_ -= pending.size();
             }
             pending.clear();
-            next_send = msime::windows::tencent_next_send(
-                next_send, std::chrono::steady_clock::now(), kChunkInterval);
+            // 尾包后紧跟 end，不再需要下一包的应发时刻。
         }
         // end 帧写出期间到达的 final 先扣住；只有写成功后才交出，写失败时连同扣住的文字一起丢掉。
         {
