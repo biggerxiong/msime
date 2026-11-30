@@ -415,7 +415,8 @@ function officialUrl(index: number): string {
   check(delivered.kind === "final" && delivered.text === "新结果", "新会话只交自己的 final");
 }
 
-// 6400 字节一包、200 ms 一包；落后时从当前时刻重新计时，不突发补发。
+// 6400 字节一包、200 ms 一包；节拍锚在上一次的应发时刻，完成延迟不累积，
+// 积压不会单调增长（否则采集端恒为实时，队列会在几分钟后撑满并整段失败）。
 {
   const pacer = new TencentAsrPacer();
   pacer.reset(1000);
@@ -424,8 +425,19 @@ function officialUrl(index: number): string {
   pacer.sent(1000);
   check(!pacer.due(1199, TENCENT_ASR_CHUNK_BYTES * 3), "200 ms 内不连续发第二包");
   check(pacer.due(1200, TENCENT_ASR_CHUNK_BYTES * 3), "到点只放行一包");
+  // 实际完成比应发晚 10 ms（轮询延迟）：下一包仍排在计划时刻 1400，而不是 1410，延迟不累积。
+  pacer.sent(1210);
+  check(!pacer.due(1399, TENCENT_ASR_CHUNK_BYTES), "完成延迟不累积到下一包");
+  check(pacer.due(1400, TENCENT_ASR_CHUNK_BYTES), "下一包仍在计划时刻放行");
+  // 完成晚于下一个应发时刻时，下一包立即放行追平，但最多提前一包。
+  pacer.sent(1700);
+  check(pacer.due(1700, TENCENT_ASR_CHUNK_BYTES), "完成晚于应发时刻时立即追平");
+  pacer.sent(1705);
+  check(!pacer.due(1799, TENCENT_ASR_CHUNK_BYTES), "追平后恢复计划节拍");
+  check(pacer.due(1800, TENCENT_ASR_CHUNK_BYTES), "追平后仍在计划时刻放行");
+  // 落后超过一个包（网络卡顿）时从当前时刻重新起算，不把积压连发成突发。
   pacer.sent(5000);
-  check(!pacer.due(5000, TENCENT_ASR_CHUNK_BYTES * 3), "落后后不补发");
+  check(!pacer.due(5000, TENCENT_ASR_CHUNK_BYTES * 3), "落后超过一个包时不补发");
   check(pacer.due(5200, TENCENT_ASR_CHUNK_BYTES * 3), "从当前时刻重新计时");
   check(TENCENT_ASR_END_MESSAGE === '{"type":"end"}', "结束帧是文本 end");
   check(TENCENT_ASR_MAX_PCM_BYTES === 16000 * 2 * 300, "300 秒上限按 PCM 字节计算");

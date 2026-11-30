@@ -3,7 +3,7 @@ import { utf8Length } from "../Utf8";
 
 /** 腾讯云流式识别每包 PCM 的字节数：16 kHz × 16 位 × 单声道 × 200 ms。 */
 export const TENCENT_ASR_CHUNK_BYTES: number = 6400;
-/** 两包之间的最小间隔；按单调时钟排期，落后时不补发。 */
+/** 两包之间的计划间隔；节拍锚在上一包的应发时刻，平均值正好 1 倍速，落后一个包内允许追平。 */
 export const TENCENT_ASR_CHUNK_INTERVAL_MS: number = 200;
 /** 录音结束后发给腾讯云的文本帧，不是豆包的二进制序号帧。 */
 export const TENCENT_ASR_END_MESSAGE: string = '{"type":"end"}';
@@ -211,9 +211,19 @@ export class TencentAsrPacer {
     return Math.max(0, this.nextSendAt - now);
   }
 
-  /** 实际一包发送完成后才调用；迟到的数据不会触发连续补发。 */
+  /**
+   * 实际一包发送完成后才调用。下一包的应发时刻从上一次的应发时刻 + 200 ms 算起，而不是从完成时刻
+   * 算起：发送耗时和 50 ms 轮询的延迟只平移一次、不会每包累积，平均发送速率正好 1 倍速，
+   * 采集端（恒为实时）就不会把有界队列越填越满。
+   *
+   * 完成晚于应发时刻时下一包立即放行追平；但落后超过一个包（网络卡顿）时从当前时刻重新起算，
+   * 不把多包连在一起突发，避免服务端按超过 1:1 实时率拒绝。
+   */
   sent(now: number): void {
-    this.nextSendAt = now + TENCENT_ASR_CHUNK_INTERVAL_MS;
+    const scheduled: number = this.nextSendAt + TENCENT_ASR_CHUNK_INTERVAL_MS;
+    this.nextSendAt = scheduled >= now - TENCENT_ASR_CHUNK_INTERVAL_MS
+      ? scheduled
+      : now + TENCENT_ASR_CHUNK_INTERVAL_MS;
   }
 }
 
