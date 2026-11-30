@@ -882,6 +882,9 @@ target_link_libraries(shared-voice-preferences-test PRIVATE "-framework Foundati
 add_test(NAME shared-voice-preferences COMMAND shared-voice-preferences-test)
 add_executable(voice-provider-options-test tests/voice/VoiceProviderOptionsTest.mm)
 target_compile_options(voice-provider-options-test PRIVATE -fobjc-arc -Wall -Wextra -Werror -UNDEBUG)
+# VoiceProviderOptions.h 经 TencentVoiceCatalog.h 引用 msime_client.h；这个测试不链接 apple-client，
+# 没有可从 PUBLIC 属性继承的 include 目录，必须自己带 host-api 头文件路径。
+target_include_directories(voice-provider-options-test PRIVATE ../../crates/host-api/include)
 target_link_libraries(voice-provider-options-test PRIVATE "-framework Foundation")
 add_test(NAME voice-provider-options COMMAND voice-provider-options-test)
 add_executable(voice-text-commit-test tests/voice/VoiceTextCommitTest.mm)

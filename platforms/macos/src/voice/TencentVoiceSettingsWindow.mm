@@ -13,8 +13,24 @@ NSString *VoiceText(id value) {
     return [value isKindOfClass:NSString.class] ? value : @"";
 }
 
+// 与 Rust `str::trim` 相同的 Unicode White_Space 集合。Foundation 的 whitespaceAndNewline 还
+// 包含 U+200B，直接用它会让带零宽空格的凭据通过设置页校验、却永远签不出地址。
+NSCharacterSet *RustTrimmedWhitespace(void) {
+    static NSCharacterSet *set;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableCharacterSet *value = [NSMutableCharacterSet new];
+        [value addCharactersInRange:NSMakeRange(0x09, 5)]; // 0x09-0x0D
+        [value addCharactersInString:@" \u0085\u00A0\u1680"];
+        [value addCharactersInRange:NSMakeRange(0x2000, 0x0B)]; // 0x2000-0x200A
+        [value addCharactersInString:@"\u2028\u2029\u202F\u205F\u3000"];
+        set = [value copy];
+    });
+    return set;
+}
+
 NSString *TrimmedVoiceText(id value) {
-    return [VoiceText(value) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+    return [VoiceText(value) stringByTrimmingCharactersInSet:RustTrimmedWhitespace()] ?: @"";
 }
 
 BOOL AllAsterisks(NSString *value) {
@@ -45,9 +61,15 @@ BOOL SecretIDLooksUsable(NSString *value) {
         [value rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
 }
 
+// 与共享 Rust 的 valid_tencent_model 相同：最多 128 个 ASCII 字节，只允许字母、数字、点、
+// 下划线和短横线；空值表示回退目录默认模型。
 BOOL ModelLooksUsable(NSString *value) {
-    return value.length <= 256 &&
-        [value rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound;
+    if (!value.length) return YES;
+    if (![value canBeConvertedToEncoding:NSASCIIStringEncoding] ||
+        [value lengthOfBytesUsingEncoding:NSASCIIStringEncoding] > 128) return NO;
+    NSCharacterSet *allowed =
+        [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"];
+    return [value rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
 }
 
 // 通过共享的换服务补丁得到腾讯槽位。当前服务的 token 原样保留在分槽里，新的 SecretKey
@@ -359,10 +381,8 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
     });
 }
 
-- (void)save:(id)sender {
-    (void)sender;
-    if (_busy || !_snapshot) return;
-    [self.window makeFirstResponder:nil];
+// 当前四个字段是否可保存；不合法时把原因写进状态栏并返回 NO。
+- (BOOL)fieldsAreValid {
     NSString *appID = TrimmedVoiceText(_appID.stringValue);
     NSString *secretID = TrimmedVoiceText(_secretID.stringValue);
     NSString *secretKey = TrimmedVoiceText(_secretKey.stringValue);
@@ -371,23 +391,68 @@ NSDictionary *TencentPreferencesApplying(NSDictionary *preferences, NSDictionary
     if (!AppIDLooksUsable(appID)) {
         _status.stringValue = @"AppID 只能填写数字。";
         _status.textColor = NSColor.systemRedColor;
-        return;
+        return NO;
     }
     if (!SecretIDLooksUsable(secretID)) {
         _status.stringValue = @"SecretID 只能包含字母、数字、下划线和短横线。";
         _status.textColor = NSColor.systemRedColor;
-        return;
+        return NO;
     }
     if (!SecretKeyLooksUsable(secretKey)) {
         _status.stringValue = @"SecretKey 必须是单行 ASCII 文本。";
         _status.textColor = NSColor.systemRedColor;
-        return;
+        return NO;
     }
     if (!ModelLooksUsable(model)) {
-        _status.stringValue = @"模型名称不能包含控制字符，且最多 256 个字符。";
+        _status.stringValue = @"模型名称只能包含字母、数字、点、下划线和短横线，且最多 128 字节。";
         _status.textColor = NSColor.systemRedColor;
-        return;
+        return NO;
     }
+    return YES;
+}
+
+// 和磁盘上的快照比较，判断关闭时有没有没保存的编辑。空 SecretKey 框表示「保留已保存值」，
+// 与保存语义一致。
+- (BOOL)hasUnsavedEdits {
+    if (!_snapshot) return NO;
+    NSDictionary *preferences = [_snapshot[@"preferences"] isKindOfClass:NSDictionary.class]
+        ? _snapshot[@"preferences"] : @{};
+    NSDictionary *voice = [preferences[@"voice_input"] isKindOfClass:NSDictionary.class]
+        ? preferences[@"voice_input"] : @{};
+    NSDictionary *slots = MSIMEValidVoiceTokenSlots(voice[@"asr_tokens"]) ?: @{};
+    NSString *storedSecretKey = [slots[@"tencent"] isKindOfClass:NSString.class] ? slots[@"tencent"] : @"";
+    if (!storedSecretKey.length && [VoiceText(voice[@"asr_provider"]) isEqual:@"tencent"])
+        storedSecretKey = VoiceText(voice[@"asr_token"]);
+    NSString *storedModel = VoiceText(voice[@"asr_model"]);
+    NSString *expectedModel = storedModel.length ? storedModel : msime::voice::MSIMETencentDefaultModel();
+    return ![TrimmedVoiceText(_appID.stringValue) isEqual:VoiceText(voice[@"tencent_app_id"])]
+        || ![TrimmedVoiceText(_secretID.stringValue) isEqual:VoiceText(voice[@"tencent_secret_id"])]
+        || ![TrimmedVoiceText(_secretKey.stringValue) isEqual:TrimmedVoiceText(storedSecretKey)]
+        || ![TrimmedVoiceText(_model.titleOfSelectedItem) isEqual:expectedModel];
+}
+
+// 关闭窗口时把有改动、且校验通过的编辑提交掉（与 AISettingsWindow 一致），不静默丢弃刚粘贴的
+// 三项凭据；校验不通过就留在窗口里把原因显示出来。
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    (void)sender;
+    if (_busy || !_snapshot) return YES;
+    if (![self hasUnsavedEdits]) return YES;
+    [self.window makeFirstResponder:nil];
+    if (![self fieldsAreValid]) return NO;
+    [self save:nil];
+    return YES;
+}
+
+- (void)save:(id)sender {
+    (void)sender;
+    if (_busy || !_snapshot) return;
+    [self.window makeFirstResponder:nil];
+    if (![self fieldsAreValid]) return;
+    NSString *appID = TrimmedVoiceText(_appID.stringValue);
+    NSString *secretID = TrimmedVoiceText(_secretID.stringValue);
+    NSString *secretKey = TrimmedVoiceText(_secretKey.stringValue);
+    NSString *model = TrimmedVoiceText(_model.titleOfSelectedItem);
+    if (!model.length) model = msime::voice::MSIMETencentDefaultModel();
     NSDictionary *edits = @{@"app_id" : appID, @"secret_id" : secretID, @"token" : secretKey,
                             @"model" : model};
     NSString *directory = _directory;

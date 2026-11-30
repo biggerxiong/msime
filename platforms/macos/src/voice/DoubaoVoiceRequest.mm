@@ -15,6 +15,11 @@ namespace {
 constexpr std::size_t kDoubaoChunkSamples = 3200; // 200 ms at 16 kHz.
 constexpr NSUInteger kDoubaoResponseLimit = 1024 * 1024;
 constexpr NSUInteger kDoubaoQueuedBytesLimit = 320000;
+
+// 发送背压不是录音格式问题：队列满说明上行太慢，不能报成“录音格式无效”。
+struct TencentBackpressure : std::exception {
+    const char *what() const noexcept override { return "tencent backpressure"; }
+};
 #ifdef MSIME_TENCENT_VOICE_TESTING
 // 回环夹具在本机立即应答；缩短两个等待，超时用例不用拖 30 秒。
 constexpr NSTimeInterval kTencentHandshakeSeconds = 3;
@@ -591,8 +596,8 @@ void MSIMESetTencentVoiceTestEndSendDelay(NSTimeInterval seconds) { MSIMETencent
         _started = YES; _result = [result copy];
         NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
         configuration.HTTPCookieStorage = nil; configuration.URLCredentialStorage = nil; configuration.URLCache = nil;
-        // No whole-session budget. The old 100 s one was sized for a 60 s recording, while MSIME-Windows streams for as long as the user records and bounds only individual network operations; a fixed session length cut dictation off while the user was still speaking. The 30 s request timeout stays, and a finished stream still has its own deadline in finishWithError:.
-        configuration.timeoutIntervalForRequest = 30;
+        // No whole-session budget. The old 100 s one was sized for a 60 s recording, while MSIME-Windows streams for as long as the user records and bounds only individual network operations; a fixed session length cut dictation off while the user was still speaking. 腾讯云在静音期不下发任何帧，读超时不能按 30 秒算：这里放宽到覆盖 300 秒录音，握手和收尾各有自己的期限。豆包保持 30 秒。
+        configuration.timeoutIntervalForRequest = _tencent ? 600 : 30;
         _session = [NSURLSession sessionWithConfiguration:configuration delegate:[MSIMEDoubaoSocketPolicy new] delegateQueue:nil];
         _socket = [_session webSocketTaskWithRequest:_request];
         _socket.maximumMessageSize = kDoubaoResponseLimit;
@@ -650,13 +655,17 @@ void MSIMESetTencentVoiceTestEndSendDelay(NSTimeInterval seconds) { MSIMETencent
                         msime::voice::kTencentASRChunkSamples);
                     if (!packet) throw std::invalid_argument("pcm");
                     _queuedBytes += packet.length;
-                    if (_queuedBytes > kDoubaoQueuedBytesLimit) throw std::invalid_argument("backpressure");
+                    if (_queuedBytes > kDoubaoQueuedBytesLimit) throw TencentBackpressure();
                     [_outbox addObject:[[NSURLSessionWebSocketMessage alloc] initWithData:packet]];
                     offset += msime::voice::kTencentASRChunkSamples;
                 }
                 _pending.erase(_pending.begin(), _pending.begin() + offset);
                 [self pump];
                 return YES;
+            } catch (const TencentBackpressure &) {
+                if (error) *error = TencentFailure(@"网络发送过慢，连接中断，请重试。");
+                [self deliver:nil final:YES error:TencentFailure(@"网络发送过慢，连接中断，请重试。")];
+                return NO;
             } catch (const std::exception &) {
                 if (error) *error = TencentFailure(@"腾讯云语音识别收到的录音格式无效。");
                 [self deliver:nil final:YES error:TencentFailure(@"腾讯云语音识别收到的录音格式无效。")];
@@ -675,7 +684,7 @@ void MSIMESetTencentVoiceTestEndSendDelay(NSTimeInterval seconds) { MSIMETencent
                 NSData *packet = AudioFrame(_pending.data() + offset, kDoubaoChunkSamples, _sequence++, false);
                 if (!packet) throw std::invalid_argument("pcm");
                 _queuedBytes += packet.length;
-                if (_queuedBytes > kDoubaoQueuedBytesLimit) throw std::invalid_argument("backpressure");
+                if (_queuedBytes > kDoubaoQueuedBytesLimit) throw TencentBackpressure();
                 [_outbox addObject:[[NSURLSessionWebSocketMessage alloc] initWithData:packet]];
                 offset += kDoubaoChunkSamples;
             }
