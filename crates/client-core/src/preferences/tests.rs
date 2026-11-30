@@ -2175,15 +2175,35 @@ fn tencent_fields_only_gate_saves_while_tencent_is_selected() {
         preferences.validate().is_ok(),
         "unselected Tencent leftovers must not invalidate the document"
     );
-    let document = serde_json::to_string(&preferences).unwrap();
+    // 真正的读路径经 decode_document → validate；只做 serde 反序列化测不到整份偏好读不出来的
+    // 症状。写一份带坏腾讯值的文档再 load，必须仍然读得出来。
+    let directory = tempfile::tempdir().unwrap();
+    let store = PreferencesStore::new(directory.path());
+    let document = serde_json::json!({
+        "format_version": 1,
+        "revision": 3,
+        "preferences": serde_json::to_value(&preferences).unwrap(),
+    });
+    fs::write(store.path(), serde_json::to_vec(&document).unwrap()).unwrap();
+    let loaded = store
+        .load()
+        .expect("stale Tencent values must not make the document unreadable");
+    assert_eq!(
+        loaded.preferences.voice_input.tencent_app_id,
+        "AKID1259220000"
+    );
+    assert_eq!(loaded.revision, 3);
+    // 别的服务选中时，读出来的文档照常可以保存。
+    let saved = store.save(loaded.revision, loaded.preferences.clone());
     assert!(
-        serde_json::from_str::<Preferences>(&document).is_ok(),
-        "a document with stale Tencent values must still load while another provider is selected"
+        saved.is_ok(),
+        "unselected Tencent leftovers must not block saving"
     );
     // 切回腾讯后同一份字段会被拦住，设置页的逐项预检会指出是哪一项。
-    preferences.voice_input.asr_provider = "tencent".into();
+    let mut tencent = loaded.preferences;
+    tencent.voice_input.asr_provider = "tencent".into();
     assert!(matches!(
-        preferences.validate(),
+        tencent.validate(),
         Err(PreferencesError::InvalidVoiceInput)
     ));
 }
