@@ -26,7 +26,7 @@ Status: implemented
 | 平台 | 实际入口 | 边界 |
 | --- | --- | --- |
 | Windows | 原生语音设置（`platforms/windows/settings/main.cpp`、`settings/win7/VoiceForm.h`，规则在 `settings/VoiceSettings.h`） | 三项凭据；地址只读；SecretKey 同一次写平坦值与 `tencent` 分槽；开始前缺 AppID/SecretID 明确拒绝；单次 300 秒。 |
-| macOS | 输入法菜单「腾讯云语音识别…」的独立原生窗口（`platforms/macos/src/voice/TencentVoiceSettingsWindow.mm`） | 通用语音页只保存润色与录音设备；独立窗口编辑三项凭据和识别模型并读写同一偏好目录；流式请求复用现有语音通道；300 秒。 |
+| macOS | 输入法菜单「腾讯云语音识别…」的独立原生窗口（`platforms/macos/src/voice/TencentVoiceSettingsWindow.mm`） | 通用语音页只保存润色与录音设备；独立窗口编辑三项凭据和识别模型并读写同一偏好目录；流式请求复用现有语音通道；300 秒。不提供 ITN 与「保留句末句号」开关（按默认开启），与 iOS/Android/Harmony/Windows 的差异是已知边界，待 macOS 原生设置迁移时补齐。 |
 | Linux | 私有 `voice-provider.json`（`asr.provider:"tencent"` 与 `app_id`/`secret_id`/`token`），服务在 `platforms/linux/scripts/msime-linux-voice-provider` 与 `msime_voice_tencent.py` | Tauri 设置页只读识别并保留已有条目；IBus/Fcitx5 没有最终结果不上屏；缺 host API 固定提示；300 秒。 |
 | Android | 原生语音设置 `platforms/android/java/app/msime/android/home/VoicePage.java` 与 `TencentVoiceSettingsRows.java` | 三项凭据；流式会话在 `TencentAsrCodec`/`DoubaoStreamSession`；JNI 外层序列化壳与 1 MiB 原始消息分开；300 秒。 |
 | iOS | 原生「语音」设置（`platforms/ios/App/Sources/settings/FeatureSettingsViews.swift`、`App/Services/CustomService.swift`）与 `TencentVoiceClient.swift` | SecretKey 存钥匙串腾讯专有 scope；只走流式，不能退成整段上传；保留现有 60 秒听写上限。 |
@@ -41,13 +41,13 @@ macOS 的通用语音页在已选腾讯时只拥有润色与录音设备：读�
 
 共享 React 页面把腾讯当作“已选但不在 Web UI 编辑”的服务：目录导出和通用服务列表都不含它，当前值是腾讯时下拉框只补一个禁用的当前项用于显示服务名，说明文字指向原生入口，不画地址、模型、令牌或通用「测试配置」。切到别的服务由 `asrProviderUpdate` 写目标服务的默认地址和模型（目标没有默认值时清空），腾讯的 SecretKey 留在 `asr_tokens.tencent`，不混进目标服务；没有新增任何 Web UI 设置。
 
-Linux 的 Tauri 设置页把 `voice-provider.json` 里的腾讯条目当只读：能识别主槽和 `asr_profiles.tencent`，按三项凭据、官方地址和模型校验，展示状态时不带出私有字段；通用表单不能创建或改写腾讯条目，保存其他识别或润色服务时原样保留腾讯条目（包括手写附加字段）。
+Linux 的 Tauri 设置页把 `voice-provider.json` 里的腾讯条目当只读：能识别主槽和 `asr_profiles.tencent`，按三项凭据、官方地址和模型校验，展示状态时不带出私有字段；通用表单不能创建或改写腾讯条目，保存其他识别或润色服务时保留腾讯条目的三项凭据和手写附加字段。分槽条目落盘时按既有布局不写 `provider`（`place_voice_entries` 会删掉，读取时再补回），主槽条目逐字保留。
 
 ### 流式失败与收尾
 
 Linux 的语音服务在录音期间长时间没有识别回文字只当正常停顿，不结束会话；业务握手之后的读超时不会把会话判成断线。缺 `libmsime_host_api.so` 时腾讯请求返回 `voice_dependency_missing:host_api`，IBus 与 Fcitx5 显示固定的「腾讯云语音识别组件缺失，请重新安装输入法」，其他识别服务照常可用。发送线程记录 end 写入成功；收到有效 final 后，即使连接关闭握手失败，只要 end 已确认、final 已到且没有取消或先前失败，收尾异常不把结果改判为空。
 
-Harmony 的腾讯会话让采集与建连、握手并行：握手前 PCM 只进本机 `TencentAsrAudioQueue`（最多 10 秒，且只保留完整 16 位采样），业务握手到达后才允许取包上传，未握手不会向网络发一帧音频。松手时没有有效 PCM 就走 `finishEmpty` 普通收尾，不发 end；有 PCM 但还没握手时最多等到本次会话原有的握手期限；已握手则按 200 ms 节奏排空尾包再发 `{"type":"end"}`。end 写成功前收到的 final 先扣住，写成功后才交出；end 写失败即使 final 已到也不上屏；完整 final 已收到后再断开或关闭不改变结果。
+Harmony 的腾讯会话让采集与建连、握手并行：握手前 PCM 只进本机 `TencentAsrAudioQueue`（最多 10 秒，且只保留完整 16 位采样），业务握手到达后才允许取包上传，未握手不会向网络发一帧音频。松手时没有有效 PCM 就走 `finishEmpty` 普通收尾，不发 end；有 PCM 但还没握手时最多等到本次会话原有的握手期限；已握手则按 200 ms 节奏排空尾包再发 `{"type":"end"}`。发送节拍锚在上一包的**应发时刻**（`TencentAsrPacer.sent` 用 `nextSendAt + 200 ms`，落后一个包内允许立即追平、超过一个包从当前时刻重排），不是从发送完成时刻起算：完成耗时和 50 ms 轮询延迟只平移一次、不会每包累积，平均发送速率正好 1 倍速，采集端恒为实时，本机队列不会越填越满（按完成时刻起算会让长录音在几十秒到几分钟后触发「音频队列已满」并丢掉整段结果）。end 写成功前收到的 final 先扣住，写成功后才交出；end 写失败即使 final 已到也不上屏；完整 final 已收到后再断开或关闭不改变结果。
 
 ### 传输与长度边界
 
@@ -125,3 +125,16 @@ review 发现了首轮验证没有覆盖的问题，本轮按平台修复，仍�
 - **共享 Rust**：`Preferences::validate` 在选中腾讯时校验 SecretKey（平坦值与 `asr_tokens.tencent`）和模型语法，三处共用 `client-core` 的同一组规则；HMAC-SHA1 补 RFC 2202 已知答案，文档示例测试改名为“脱敏回归向量”，不再暗示它验证了线上签名原文。`cargo fmt --check`、`msime-client-providers` 全量 lib 测试、腾讯定向测试、`voice_provider_settings`、`host-api` 信封测试、`input-runtime` detail 测试与 `export_voice_provider_catalog -- --check` 通过。
 
 仍未验证：iOS Xcode 构建/XCTest、Android Gradle/`android-device-pr`/模拟器、HarmonyOS HAP、Windows WinUI/Win7 完整编译与真机、macOS CMake/CTest/安装 UI、Web Vitest、完整 `verify-local.sh --quick`、真实腾讯云账号与麦克风。界面改动仍没有改前/改后截图；这些必须在 PR 级门禁和真机验收里补齐，不能由本段替代。
+
+### 第四轮（合并前 review 修复）
+
+review 发现两处未编译/未运行范围里的确定问题，以及一处鸿蒙时序缺陷；本轮修复并补了测试：
+
+- **Win7 设置页编译错误**：`settings/win7/VoiceForm.h` 的令牌框把 `std::wstring` 传给了只接受 `std::string_view` 的 `control_text::wide`，Win7 兼容设置宿主编译不过。改为直接 `effective_token(...).c_str()`；本机用 MinGW `-fsyntax-only` 复核 `SettingsWindow.cpp` 与 `tests/ui/windows7_voice.cpp` 通过。
+- **Linux 设置应用新测试必失败**：`saving_other_voice_entries_keeps_tencent_private_fields_in_place` 断言分槽里的腾讯条目保存后逐字不变，但 `place_voice_entries` 按既有布局会删掉分槽条目的 `provider`（读取时再补回），断言改为比较去掉 `provider` 的期望；笔记与 Linux README 的措辞同步写明「三项凭据与手写附加字段保留，分槽条目的 `provider` 按布局规范化」。
+- **鸿蒙长录音会整段失败**：`TencentAsrPacer` 原来从发送完成时刻起算下一包（`now + 200 ms`），而采集恒为 1 倍速，发送平均慢于实时，积压单调增长；发满 10 秒上限就 `fail` 掉整个会话。改为锚在上一包的应发时刻，落后一个包内允许追平、超过一个包从当前时刻重排（最多提前一包，不突发）；`tencent-asr.test.ts` 用假时钟钉住「完成延迟不累积」「晚于应发时刻立即追平」「落后超过一个包不补发」。
+- **鸿蒙面板外链跳转丢失**：腾讯面板打开期间到达的页面跳转原来只触发未保存确认、跳转本身永久丢失；改为先记下 `pendingLink`，面板关闭（确认放弃或本来没有改动）时补上，`tencent-voice-panel-adapter.test.ts` 增加对应用例。
+- **Windows WinUI 保存回滚**：AppID/SecretID 已有就地校验，但腾讯 SecretKey（令牌框）和模型（自定义模型框）没有；这两项非法时共享层会拒绝整份保存，页面重读回滚会把刚粘贴的值丢掉。`VoiceSettings.h` 新增与共享层同规则的 `tencent_secret_key_saveable` / `tencent_model_saveable` 并接到令牌框与模型框，`tests/ui/voice_settings.cpp` 增加断言。
+- **规范**：本轮改动过的英文注释改成中文（`VoicePolish.swift`、`FeatureSettingsViews.swift`、`ProviderPickerView.swift`、`DoubaoVoiceRequest.mm`）；删掉 macOS 回退页里只写不读的 `_tencentRetained`；鸿蒙适配测试里两处按当前工作目录读源码的路径改成 `__dirname` 相对路径。
+
+本轮验证：Harmony `tsc` + 68 个 TS 测试全过（含新增的节拍与外链用例）、`test-harmony-arkts-subset.py` 74 个宿主源通过、Windows 便携测试 160 项通过（含新增的就地校验断言）、Win7 兼容设置同源源码 MinGW 语法检查通过、`cargo fmt --check` 与 `export_voice_provider_catalog -- --check` 通过。仍未验证：Linux `cargo test -p msime-desktop` 与 ctest 容器、WinUI MSVC 编译、HAP、真实腾讯云账号与麦克风、六端装机与界面截图。
