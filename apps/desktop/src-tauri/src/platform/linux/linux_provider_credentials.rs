@@ -771,8 +771,7 @@ pub(crate) fn save_voice_in(
     let mut voice = voice_entries(&document, kind)?;
     let provider = voice_provider_id(trim_pasted(credential.provider))
         .ok_or(CredentialError::InvalidProvider)?;
-    // On-device recognition has no credential to store. Tencent has three private fields and
-    // is only read here; the generic React form must not create or overwrite such an entry.
+    // 本地识别没有凭据可存。腾讯有三项私有字段，这里只读取；通用 React 表单不能创建或覆盖这种条目。
     if !kind.providers().contains(&provider.as_str()) || provider == "tencent" {
         return Err(CredentialError::InvalidProvider);
     }
@@ -838,7 +837,8 @@ pub(crate) fn save_voice_in(
     write_private(&path, Some(&Value::Object(document)))
 }
 
-/// Remove one voice credential. Either kind may go on its own, since the provider accepts a file with only recognition or only polishing entries; removing the last entry of all removes the file.
+/// 删除一项语音凭据。识别与润色可各自单独删除（provider 接受只含识别或只含润色的文件），最后一项删完时删除文件。
+/// 腾讯混元条目由所有者手写的私有配置维护，和写入一样拒绝删除，设置页的「只读」由此落在 Rust 层。
 pub(crate) fn clear_voice_in(
     directory: &Path,
     kind: VoiceKind,
@@ -854,6 +854,10 @@ pub(crate) fn clear_voice_in(
     let mut voice = voice_entries(&document, kind)?;
     let provider =
         voice_provider_id(trim_pasted(provider)).ok_or(CredentialError::InvalidProvider)?;
+    // 腾讯混元条目只从所有者专用的私有配置手工维护：与 save_voice_in 对称，清除也拒绝，读路径照常。
+    if provider == "tencent" {
+        return Err(CredentialError::InvalidProvider);
+    }
     if voice.entries.remove(&provider).is_none() {
         return Ok(());
     }
@@ -1775,6 +1779,55 @@ mod tests {
         assert!(!root.join(VOICE_FILE).exists());
         assert_eq!(read(&tmt_path), before);
         assert!(status_in(root).unwrap().tencent.is_some());
+    }
+
+    #[test]
+    fn generic_voice_clear_never_removes_a_tencent_entry() {
+        let temp = directory();
+        let root = temp.path();
+        let path = root.join(VOICE_FILE);
+        let main = tencent_voice_entry();
+        write_private(
+            &path,
+            Some(&serde_json::json!({
+                "asr": main.clone(),
+                "asr_profiles": {"openai": {"token": "sk-o"}}
+            })),
+        )
+        .unwrap();
+        let before = read(&path);
+        // 默认识别槽里的腾讯条目：清除被拒绝，文件逐项不变。
+        assert_eq!(
+            clear_voice_in(root, VoiceKind::Asr, "tencent"),
+            Err(CredentialError::InvalidProvider)
+        );
+        assert_eq!(read(&path), before);
+
+        // 其他服务的清除照旧生效，腾讯条目仍在。
+        clear_voice_in(root, VoiceKind::Asr, "openai").unwrap();
+        let document = read(&path);
+        assert_eq!(document["asr"], main);
+        assert!(!status_in(root).unwrap().voice_invalid);
+
+        // 分槽写法同样拒绝，且不被后续清除连带删掉。
+        let profile = tencent_voice_entry();
+        write_private(
+            &path,
+            Some(&serde_json::json!({
+                "asr": {"provider": "openai", "token": "sk-o"},
+                "asr_profiles": {"tencent": profile.clone()}
+            })),
+        )
+        .unwrap();
+        let before = read(&path);
+        assert_eq!(
+            clear_voice_in(root, VoiceKind::Asr, "tencent"),
+            Err(CredentialError::InvalidProvider)
+        );
+        assert_eq!(read(&path), before);
+        // 清掉默认识别槽里的 openai 后，腾讯条目照旧保留（按 place_voice_entries 的规则挪到默认槽）。
+        clear_voice_in(root, VoiceKind::Asr, "openai").unwrap();
+        assert_eq!(read(&path)["asr"], profile);
     }
 
     #[test]

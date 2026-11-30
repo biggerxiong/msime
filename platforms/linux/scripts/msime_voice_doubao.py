@@ -22,7 +22,7 @@ class RealtimeAudioQueue:
     """有界实时音频队列；录音线程只追加，发送线程按固定音频块取走。"""
 
     def __init__(self):
-        self.audio = queue.Queue(maxsize=50)  # At most ten seconds awaiting upload.
+        self.audio = queue.Queue(maxsize=50)  # 最多积压十秒待上传的音频。
         self.pending = bytearray()
         self.lock = threading.Lock()
 
@@ -41,7 +41,7 @@ class RealtimeAudioQueue:
 
 
 def interrupt_transport(transport):
-    """Interrupt a blocked send/receive without waiting for a close handshake."""
+    """立即打断阻塞的发送或接收，不等 WebSocket 关闭握手。"""
     if transport:
         try:
             transport.shutdown(socket.SHUT_RDWR)
@@ -50,7 +50,7 @@ def interrupt_transport(transport):
 
 
 def silent_logger(name):
-    """The transport must not log requests, credentials or server bodies."""
+    """传输层不得记录请求、凭据或服务端正文。"""
     logger = logging.Logger(name)
     logger.disabled = True
     logger.propagate = False
@@ -239,8 +239,7 @@ class DoubaoStream:
         self.closed.set()
         with self.lock:
             transport = self.transport
-        # Interrupt a blocked send without waiting for the send lock or a
-        # WebSocket close handshake. TLS still owns certificate checks.
+        # 立即打断阻塞的发送，不等发送锁或 WebSocket 关闭握手；TLS 证书校验仍由客户端负责。
         interrupt_transport(transport)
         self.worker.join(timeout=12)
 
