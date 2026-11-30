@@ -1677,7 +1677,11 @@ mod tests {
         )
         .unwrap();
         let document = read(&path);
-        assert_eq!(document["asr_profiles"]["tencent"], profile);
+        // 分槽条目按既有布局不写 `provider`（`place_voice_entries` 会删掉它，读取时再补回），
+        // 这里钉住的是三项凭据和手写附加字段逐项不变。
+        let mut expected = profile.clone();
+        expected.as_object_mut().unwrap().remove("provider");
+        assert_eq!(document["asr_profiles"]["tencent"], expected);
         assert_eq!(document["asr"]["provider"], "openai");
         assert!(!status_in(root).unwrap().voice_invalid);
     }
