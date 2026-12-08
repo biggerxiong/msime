@@ -332,6 +332,7 @@ public final class VoicePage extends ReloadingDetailPage {
             // 腾讯云用 AppID、SecretID 和 SecretKey 三项凭据，接口固定为共享层现签的官方地址；
             // 模型也在这里校验（存错会让整条腾讯云识别不可用），所以四行都交给同一个类。
             TencentVoiceSettingsRows.render(requireContext(), service, voice, hasToken,
+                state.catalog().defaultModel(TencentAsrCodec.PROVIDER),
                 (member, value) -> saveVoice(member, value),
                 () -> editToken("asr", provider, "SecretKey"));
             testRow(service, "voice.asr");

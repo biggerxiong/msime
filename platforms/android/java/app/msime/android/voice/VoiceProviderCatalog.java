@@ -1,8 +1,10 @@
 package app.msime.android;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -17,9 +19,16 @@ public final class VoiceProviderCatalog {
     private final List<Provider> polish;
     private final List<StreamEndpoint> doubaoEndpoints;
     private final String defaultDoubaoEndpoint;
+    private final Map<String, String> defaultModels;
 
     VoiceProviderCatalog(List<Provider> cloudAsr, List<Provider> polish,
             List<StreamEndpoint> doubaoEndpoints, String defaultDoubaoEndpoint) {
+        this(cloudAsr, polish, doubaoEndpoints, defaultDoubaoEndpoint, Map.of());
+    }
+
+    VoiceProviderCatalog(List<Provider> cloudAsr, List<Provider> polish,
+            List<StreamEndpoint> doubaoEndpoints, String defaultDoubaoEndpoint,
+            Map<String, String> defaultModels) {
         var choices = new ArrayList<Provider>();
         if (!cloudAsr.isEmpty()) {
             choices.add(new Provider(VoiceProviderPolicy.SYSTEM, "系统识别"));
@@ -30,6 +39,7 @@ public final class VoiceProviderCatalog {
         this.polish = List.copyOf(polish);
         this.doubaoEndpoints = List.copyOf(doubaoEndpoints);
         this.defaultDoubaoEndpoint = defaultDoubaoEndpoint;
+        this.defaultModels = Map.copyOf(defaultModels);
     }
 
     /** 纯计算 JNI；失败快照不提供猜测的服务或接口，不改当前配置。 */
@@ -54,9 +64,13 @@ public final class VoiceProviderCatalog {
         List<Provider> asr = providers(rawAsr);
         List<Provider> polish = providers(value.getJSONArray("polish"));
         String defaultEndpoint = "";
+        var models = new HashMap<String, String>();
         for (int index = 0; index < rawAsr.length(); index++) {
             JSONObject entry = rawAsr.getJSONObject(index);
             if (DoubaoAsrPolicy.PROVIDER.equals(entry.opt("id"))) defaultEndpoint = text(entry, "endpoint");
+            // 模型可空（豆包没有识别模型）；非字符串才是坏目录。空名字不进表，调用方再退回自己的常量。
+            String model = optionalText(entry, "model");
+            if (!model.trim().isEmpty()) models.put(text(entry, "id"), model);
         }
         if (asr.stream().anyMatch(entry -> VoiceProviderPolicy.SYSTEM.equals(entry.id())
                 || VoiceProviderPolicy.LOCAL.equals(entry.id())))
@@ -75,7 +89,7 @@ public final class VoiceProviderCatalog {
         }
         if (endpoints.isEmpty() || !addresses.contains(defaultEndpoint))
             throw new JSONException("voice_catalog_invalid");
-        return new VoiceProviderCatalog(asr, polish, endpoints, defaultEndpoint);
+        return new VoiceProviderCatalog(asr, polish, endpoints, defaultEndpoint, models);
     }
 
     private static List<Provider> providers(JSONArray entries) throws JSONException {
@@ -94,6 +108,14 @@ public final class VoiceProviderCatalog {
     private static String text(JSONObject value, String key) throws JSONException {
         String result = JsonPolicy.strictString(value.opt(key));
         if (result == null || result.trim().isEmpty()) throw new JSONException("voice_catalog_invalid");
+        return result;
+    }
+
+    /** 缺字段或空字符串都是「没有默认模型」；类型不对则整份目录作废。 */
+    private static String optionalText(JSONObject value, String key) throws JSONException {
+        if (!value.has(key) || value.isNull(key)) return "";
+        String result = JsonPolicy.strictString(value.opt(key));
+        if (result == null) throw new JSONException("voice_catalog_invalid");
         return result;
     }
 
@@ -123,6 +145,13 @@ public final class VoiceProviderCatalog {
         if (value.isEmpty()) value = defaultDoubaoEndpoint;
         for (StreamEndpoint entry : doubaoEndpoints) if (entry.endpoint().equals(value)) return entry;
         return null;
+    }
+
+    /** 共享目录里该识别服务的默认模型；没有或目录不可用时为空，调用方再退回常量。 */
+    public String defaultModel(String id) {
+        if (id == null || id.isEmpty()) return "";
+        String model = defaultModels.get(id);
+        return model == null ? "" : model;
     }
 
     public String doubaoEndpointLabel(String endpoint) {

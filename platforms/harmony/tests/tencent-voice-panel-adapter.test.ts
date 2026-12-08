@@ -23,6 +23,9 @@ const panelSource = require("fs").readFileSync(
   `${__dirname}/../../../platforms/harmony/entry/src/main/ets/pages/TencentVoicePanel.ets`,
   "utf8",
 );
+// ArkUI 的 Select 按钮只画 value；只设 selected 时，默认选中的 Hy-ASR-3.0-preview 在按钮上是空白。
+check(panelSource.includes(".value(this.selectedModel())"),
+  "模型下拉必须把当前模型名绑到 Select 按钮");
 
 /** 从源码里按首尾标记取一段；找不到就是被测方法改名了，测试必须失败而不是静默跳过。 */
 function slice(source: string, startMarker: string, endMarker: string, what: string): string {

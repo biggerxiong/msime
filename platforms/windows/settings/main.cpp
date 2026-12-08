@@ -25812,11 +25812,14 @@ private:
   }
 
   // 模型（共享页的 ModelPickerRows）：一个下拉列出已知的模型（服务商预置的和获取到的，重复的只列一次），末项「自定义…」；选了它，或当前模型不在列表里，下面多一行「自定义模型」输入框。没有已知模型时只有输入框。选「自定义…」不改模型，只重画出输入框；这件事按模型的键记在 custom_model_lists_ 里，连同当时的列表，列表换了（换服务商、获取到新列表）就不再算数。输入框显示着时就算选了「自定义…」，在里面打出列表里有的名字也不收起，与共享页一样。`field` 按给定的无障碍名称造出输入框。
+  // `blank_selection` 非空时，这一行是腾讯云：已保存的模型留空就按这个名字显示（目录没有名字时用
+  // Hy-ASR-3.0-preview），只改下拉的当前项，不写偏好。其他服务不传，空模型仍停在「自定义…」。
   void add_model_picker(StackPanel const &group, std::wstring const &title,
                         std::wstring const &subtitle, std::wstring const &label,
                         std::wstring const &model_key, std::vector<std::wstring> const &candidates,
                         std::function<void(std::wstring const &)> choose,
-                        std::function<FrameworkElement(std::wstring const &)> const &field) {
+                        std::function<FrameworkElement(std::wstring const &)> const &field,
+                        std::wstring const &blank_selection = {}) {
     std::vector<std::wstring> models;
     for (auto const &entry : candidates)
       if (!entry.empty() && std::find(models.begin(), models.end(), entry) == models.end())
@@ -25828,16 +25831,19 @@ private:
     std::wstring list_key;
     for (auto const &entry : models)
       list_key += entry + L"\n";
-    const auto model = document_.String(model_key, L"");
+    const auto stored = document_.String(model_key, L"");
+    const auto shown = vs::tencent_model_display(
+        stored, blank_selection.empty() ? std::wstring_view{} : std::wstring_view{L"tencent"},
+        blank_selection);
     const auto requested = custom_model_lists_.find(model_key);
     const bool custom =
         (requested != custom_model_lists_.end() && requested->second == list_key) ||
-        std::find(models.begin(), models.end(), model) == models.end();
+        std::find(models.begin(), models.end(), shown) == models.end();
     std::vector<Option> options;
     for (auto const &entry : models)
       options.push_back({entry, entry});
     options.push_back({L"", L"自定义…"});
-    auto combo = select_control(label, std::move(options), custom ? L"" : model,
+    auto combo = select_control(label, std::move(options), custom ? L"" : shown,
                                 [this, model_key, list_key, choose](std::wstring const &value) {
                                   if (value.empty())
                                     custom_model_lists_[model_key] = list_key;
@@ -25863,7 +25869,8 @@ private:
   void add_voice_model_picker(StackPanel const &group, std::wstring const &title,
                               std::wstring const &subtitle, std::wstring const &label,
                               std::wstring const &model_key, vs::ProviderDefaults const *preset,
-                              std::function<bool(std::wstring const &)> accepted = nullptr) {
+                              std::function<bool(std::wstring const &)> accepted = nullptr,
+                              std::wstring blank_selection = {}) {
     std::vector<std::wstring> models;
     if (preset)
       for (auto const &entry : preset->models)
@@ -25873,9 +25880,10 @@ private:
         [this, model_key](std::wstring const &value) {
           change([&](PreferencesDocument &doc) { doc.SetString(model_key, value); }, true);
         },
-        [this, model_key, accepted = std::move(accepted)](std::wstring const &name) {
-          return voice_text_input(name, model_key, false, L"", 0, accepted);
-        });
+        [this, model_key, accepted = std::move(accepted), blank_selection](std::wstring const &name) {
+          return voice_text_input(name, model_key, false, blank_selection, 0, accepted);
+        },
+        blank_selection);
   }
 
   // 云服务的几行（VoiceAsrProviderSettingsSection 的 foldAdvanced 排法和 DoubaoOptionsRows）：接入说明、豆包鉴权方式、旧版鉴权的 App Key 和令牌留在外面；接口地址、识别模型、资源 ID 和豆包的识别选项收进「更多选项」，用户改过接口地址或资源 ID 时一打开就展开。豆包的两个流式预设和自定义地址写的都是 asr_endpoint，合成一个「流式接口」下拉，选「自定义地址」或存的地址不是预设时下面多一行地址输入框。豆包的识别请求不读识别模型（VoiceInputSession 只给 DoubaoAsrClient 接口、凭据和资源 ID），选豆包时不画这一行。
@@ -25999,8 +26007,14 @@ private:
         model_accepted = [](std::wstring const &value) {
           return vs::tencent_model_saveable(value);
         };
+      std::wstring tencent_blank;
+      if (tencent)
+        tencent_blank = asr_preset && !asr_preset->model.empty()
+                            ? asr_preset->model
+                            : std::wstring(vs::tencent_default_model);
       add_voice_model_picker(rows, L"识别模型", L"由语音服务选择对应模型", L"识别模型",
-                             L"voice_input.asr_model", asr_preset, std::move(model_accepted));
+                             L"voice_input.asr_model", asr_preset, std::move(model_accepted),
+                             std::move(tencent_blank));
     }
     if (doubao || indexing_) {
       // 只有豆包的识别请求读资源 ID、语义顺滑和热词表；标点在「识别」组里的「自动添加标点」。

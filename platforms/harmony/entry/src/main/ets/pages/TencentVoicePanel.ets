@@ -436,7 +436,10 @@ export struct TencentVoicePanel {
             this.credentialRow('SecretKey', this.secretKey, '腾讯云 SecretKey', 2)
             Row({ space: 12 }) {
               Text('模型').fontSize(16).layoutWeight(1)
-              Select(this.modelOptions()).selected(this.modelIndex).enabled(!this.busy)
+              // Select 的按钮文字只认 value；只设 selected 时，默认选中的模型名不会画出来。
+              Select(this.modelOptions()).selected(this.modelIndex).value(this.selectedModel())
+                .enabled(!this.busy)
+                .accessibilityText('识别模型')
                 .onSelect((index: number): void => {
                   this.modelIndex = index; this.markChanged();
                 })

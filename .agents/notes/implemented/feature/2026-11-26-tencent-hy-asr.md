@@ -20,17 +20,18 @@ Status: implemented
 - 流式协议按腾讯云的要求：宿主先等 `code=0` 的业务握手，确认后才发送 16 kHz、单声道、16 位裸 PCM（约 200 ms 或 6400 字节一帧）；结束时先排空剩余偶数字节，再发文字帧 `{"type":"end"}`。分句数组使用 `Segment { text, stable }`：共享层校验 `code == 0`，只接受 `slice_type` 0/1/2，晚到的 0/1 不覆盖稳态句，空的 0/1 不抹掉已有文字，2 重复帧幂等；`final=1` 允许不带结果，带结果时先更新再结束。宿主只认结束帧之后的最终结果，提前 final、错误帧、断开、取消和空最终都不上屏，也不退回中间转写。单次录音最多 300 秒；iOS 保留现有 60 秒听写上限，其他宿主更低的既有上限继续生效。
 - 凭据测试（`credential::tencent_asr`）接入 `credential::test_service` 的 `voice.asr` 分支：先等 `code=0` 的业务握手（握手另有超时，Ping/Pong 沿用整个会话的帧数、字节数和总超时），确认后才发送一帧 200 ms（6400 字节）合成静音与结束文本帧，读到有效 `final` 才判有效；错误、断开或提前 final 都不发音频，也不打开麦克风。错误提示按腾讯云错误码（`4002` 鉴权失败、`4003` 未开通、`4004/4005` 欠费或资源耗尽、`4006` 并发或限流）和 HTTP 401/403/429/5xx 分类，只含固定文字和数字码。
 - 设置页换服务补丁对腾讯云单独处理：用 FillDefaults 进入时强制官方端点与预设模型，离开时把目标服务的默认端点与模型写回（目标没有默认值时清空），Clear 仍只是明确清空；其他服务的切换语义不变。腾讯的 SecretKey 换走时留在 `asr_tokens.tencent`，不会跟着目标服务走。各平台只在原生入口接入，不复制签名或分句实现。
+- 模型留空仍表示运行时用目录默认模型，设置页不因此改写偏好。显示上，空的腾讯云模型画出目录里的 `model`（目录没有名字时画出 `Hy-ASR-3.0-preview`）：鸿蒙 `Select` 用 `.value(selectedModel())` 把当前名字画在按钮上；Android 模型行和对话框说明用 `TencentAsrCodec.displayedModel` 与 `VoiceProviderCatalog.defaultModel`；WinUI 下拉只在腾讯这一行把空值显示成该名字，选中后才写入；Win7 用输入框提示文字，不把名字填进编辑框。已经保存的自定义名字原样显示。其他服务的空模型仍是空白或「自定义…」。macOS 与 iOS 本来就显示目录默认名。共享 React 不编辑腾讯模型。
 
 各平台的接入边界：
 
 | 平台 | 实际入口 | 边界 |
 | --- | --- | --- |
-| Windows | 原生语音设置（`platforms/windows/settings/main.cpp`、`settings/win7/VoiceForm.h`，规则在 `settings/VoiceSettings.h`） | 三项凭据；地址只读；SecretKey 同一次写平坦值与 `tencent` 分槽；开始前缺 AppID/SecretID 明确拒绝；单次 300 秒。 |
+| Windows | 原生语音设置（`platforms/windows/settings/main.cpp`、`settings/win7/VoiceForm.h`，规则在 `settings/VoiceSettings.h`） | 三项凭据；地址只读；模型留空时 WinUI 下拉和 Win7 输入框提示显示目录默认名，不改已保存的空值；SecretKey 同一次写平坦值与 `tencent` 分槽；开始前缺 AppID/SecretID 明确拒绝；单次 300 秒。 |
 | macOS | 输入法菜单「腾讯云语音识别…」的独立原生窗口（`platforms/macos/src/voice/TencentVoiceSettingsWindow.mm`） | 通用语音页只保存润色与录音设备；独立窗口编辑三项凭据和识别模型并读写同一偏好目录；流式请求复用现有语音通道；300 秒。不提供 ITN 与「保留句末句号」开关（按默认开启），与 iOS/Android/Harmony/Windows 的差异是已知边界，待 macOS 原生设置迁移时补齐。 |
 | Linux | 私有 `voice-provider.json`（`asr.provider:"tencent"` 与 `app_id`/`secret_id`/`token`），服务在 `platforms/linux/scripts/msime-linux-voice-provider` 与 `msime_voice_tencent.py` | Tauri 设置页只读识别并保留已有条目；IBus/Fcitx5 没有最终结果不上屏；缺 host API 固定提示；300 秒。 |
-| Android | 原生语音设置 `platforms/android/java/app/msime/android/home/VoicePage.java` 与 `TencentVoiceSettingsRows.java` | 三项凭据；流式会话在 `TencentAsrCodec`/`DoubaoStreamSession`；JNI 外层序列化壳与 1 MiB 原始消息分开；300 秒。 |
+| Android | 原生语音设置 `platforms/android/java/app/msime/android/home/VoicePage.java` 与 `TencentVoiceSettingsRows.java` | 三项凭据；模型留空时行上和对话框显示目录默认名；流式会话在 `TencentAsrCodec`/`DoubaoStreamSession`；JNI 外层序列化壳与 1 MiB 原始消息分开；300 秒。 |
 | iOS | 原生「语音」设置（`platforms/ios/App/Sources/settings/FeatureSettingsViews.swift`、`App/Services/CustomService.swift`）与 `TencentVoiceClient.swift` | SecretKey 存钥匙串腾讯专有 scope；只走流式，不能退成整段上传；保留现有 60 秒听写上限。 |
-| HarmonyOS | 设置应用顶部「腾讯云语音」ArkUI 面板（`platforms/harmony/entry/src/main/ets/pages/TencentVoicePanel.ets`）与键盘 `HarmonyTencentRecognizer.ets` | 只配置三项凭据、模型和两个开关，不新增 WebView 桥接；采集与握手并行、本机有界缓存、未握手不发；300 秒；`.ets` 未在本机 DevEco SDK 构建，TS 回归不等于 HAP。 |
+| HarmonyOS | 设置应用顶部「腾讯云语音」ArkUI 面板（`platforms/harmony/entry/src/main/ets/pages/TencentVoicePanel.ets`）与键盘 `HarmonyTencentRecognizer.ets` | 只配置三项凭据、模型和两个开关，不新增 WebView 桥接；模型下拉按钮显示当前模型名；采集与握手并行、本机有界缓存、未握手不发；300 秒；`.ets` 未在本机 DevEco SDK 构建，TS 回归不等于 HAP。 |
 | 共享 React | `packages/ui/src/voice/voice-provider-catalog.json` | 导出时跳过 `tencent`，已选时只显示一个禁用的当前项；不新增面板或设置。 |
 
 ### 有效值与只读边界
@@ -159,3 +160,9 @@ review 发现两处未编译/未运行范围里的确定问题，以及一处鸿
 本轮验证：`cargo fmt --check`、`cargo test -p msime-client-core`（885）、`-p msime-client-providers`（372，2 ignored）、`-p msime-input-runtime`（493）、`-p msime-host-api`（1280 项通过、6 项 ignored；本机有 1 项剪贴板 provider socket 用例失败，单独运行同样失败，与本次改动无关；腾讯相关 5 项单独跑通过；翻译相关用例并行跑偶发 1 项失败、单跑通过）、`export_voice_provider_catalog -- --check`；Windows 便携 161（新增 `windows-voice-send-pacing` 在便携门禁里真正执行）；Android 616 个客户端源和 398 个测试源编译、394 个 JVM 冒烟通过（含慢发送接线断言）；Harmony 68 个 TS 测试与 ArkTS 子集 74 个宿主源通过；iOS 生产源码与测试 `swiftc -typecheck`（新增慢发送与发送超时用例，XCTest 未运行）；macOS 改动文件 `clang++ -fsyntax-only -Wall -Wextra -Werror`；Linux `tencent_stream` 25、`provider_catalog` 2、`local_stream` 16、`provider_request_format` 6；Tauri Linux 的 Rust 测试因本机无法读取 crates 缓存未运行。
 
 仍未验证：macOS CMake 全量构建/CTest（本机缺 Sparkle）、Windows WinUI 与兼容设置的实际编译/运行（本机缺 nlohmann/curl，只做静态修改）、iOS XCTest、Harmony HAP、Android Gradle 与设备、真实腾讯云账号与六端装机；PR 级 `verify-local.sh --quick` 与界面截图仍未提供。已知未修：各宿主仍各有一份腾讯错误码文案（集中化要新增 C ABI），腾讯凭据/模型的 trim 与语法校验也仍各平台一份（共享 `msime_client_tencent_asr_configuration_issue` 尚未接进所有原生设置页）；Windows 读超时重试丢半帧的边界（结果帧很小，未在真机复现）；Linux 凭据探测文案白名单仍按固定句匹配；`platforms/windows/settings/main.cpp` 仍有约 60 行令牌读写接线；Android 握手期不预先录音，开头几秒可能丢失（与其余五端「先排队、握手后上传」不同，既有设计取舍，需真机确认）。
+
+## 第六轮（默认模型名显示）
+
+模型留空仍表示用目录默认模型，设置页不改写偏好。空的腾讯云模型在界面上画出目录里的名字：鸿蒙 `Select` 同时设 `.value(selectedModel())`；Android 模型行和对话框用 `displayedModel` 与 `defaultModel`；WinUI 只在腾讯这一行把空值显示成该名字；Win7 用输入框提示，不把名字填进编辑框。其他服务的空模型仍是空白或「自定义…」。
+
+本轮验证：`g++ -std=c++20 -Wall -Wextra -Werror` 编译并运行 `windows-voice-settings`（含 `tencent_model_display`）；Android 客户端源（不含 `home/` 与 AndroidX）以 `-Xlint:all -Werror` 编译后，`VoiceProviderCatalogSmoke` 与 `DoubaoStreamSessionSmoke` 通过（classpath 把真实 `org.json` 放在 `android.jar` 桩之前）；Harmony `tsc` 后 `tencent-voice-panel-adapter.test.ts` 通过。仍未验证：WinUI 与 Win7 的实际编译和界面、Android `home/` 的 Gradle 编译与设备冒烟、Harmony HAP、六端截图。

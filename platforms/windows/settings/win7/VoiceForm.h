@@ -153,6 +153,16 @@ public:
       ShowWindow(get(id), tencent ? SW_SHOW : SW_HIDE);
       if (labels_.count(id)) ShowWindow(labels_[id], tencent ? SW_SHOW : SW_HIDE);
     }
+    // 留空的模型框用提示文字显示目录默认名，不把名字写进输入框，保存时仍表示「用默认模型」。
+    std::wstring model_cue;
+    if (tencent) {
+      std::string catalog_model;
+      for (const auto& entry : asr_)
+        if (voice::is_tencent_asr(control_text::wide(entry.value("id", std::string{}))))
+          catalog_model = entry.value("model", std::string{});
+      model_cue = voice::tencent_model_display(L"", L"tencent", control_text::wide(catalog_model));
+    }
+    SendMessageW(get(asr_model), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(model_cue.c_str()));
     EnableWindow(get(asr_app_key), ready && doubao && selected(auth_mode) == 1);
     EnableWindow(get(devices), capture_ready); EnableWindow(get(device_refresh), ready);
     // 没有设备时只阻止启动录音和切换设备；快捷键、提示音及服务参数仍可先配置，接入设备后即可使用。

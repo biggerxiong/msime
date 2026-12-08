@@ -327,6 +327,13 @@ int main() {
             !tencent_model_saveable(L"\uFEFFHy-ASR-3.0-preview") &&
             tencent_model_saveable(L"16k_zh\u0085"),
         "the Tencent model rule matches the shared save validation");
+  check(tencent_model_display(L"", L"tencent", L"Hy-ASR-3.0-preview") == L"Hy-ASR-3.0-preview" &&
+            tencent_model_display(L"  16k_zh  ", L"tencent", L"Hy-ASR-3.0-preview") == L"16k_zh" &&
+            tencent_model_display(L"", L"Tencent", L" Hy-ASR-3.0-preview ") == L"Hy-ASR-3.0-preview" &&
+            tencent_model_display(L"", L"tencent", L"") == std::wstring(tencent_default_model) &&
+            tencent_model_display(L"", L"openai", L"whisper-1").empty() &&
+            tencent_model_display(L" whisper-1 ", L"openai", L"") == L"whisper-1",
+        "empty Tencent model shows the catalog name; other providers stay blank");
   check(polish_test_disabled(L"\u3000") && !polish_test_disabled(L"t"), "polish token");
 
   // 识别语言建议与润色方案。

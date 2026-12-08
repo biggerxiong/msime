@@ -50,6 +50,8 @@ public final class TencentAsrCodec implements DoubaoStreamSession.Codec {
     private static final int MAX_SECRET_ID_BYTES = 256;
     /** 模型名的共享上限；非空时只允许字母、数字、点、下划线和短横线。 */
     private static final int MAX_MODEL_BYTES = 128;
+    /** 目录没有给出默认模型时，设置页仍显示这一项。与共享目录的 `Hy-ASR-3.0-preview` 相同。 */
+    public static final String DEFAULT_MODEL = "Hy-ASR-3.0-preview";
     /** 官方地址；签名和 AppID 由共享层追加。 */
     private static final String OFFICIAL_HOST = "asr.cloud.tencent.com";
     private static final String OFFICIAL_PATH_PREFIX = "/asr/v2/";
@@ -94,6 +96,17 @@ public final class TencentAsrCodec implements DoubaoStreamSession.Codec {
             if (!allowed) return false;
         }
         return VoiceProviderPolicy.validCredential(PROVIDER, trimmed);
+    }
+
+    /**
+     * 设置页要显示的模型名。已经保存的非空名字原样返回；留空表示用默认模型，这时返回目录给的
+     * 默认名，目录为空时返回 {@link #DEFAULT_MODEL}。不改已保存的值。
+     */
+    public static String displayedModel(String stored, String catalogDefault) {
+        String model = TextPolicy.trimUnicodeWhitespace(stored == null ? "" : stored);
+        if (model != null && !model.isEmpty()) return model;
+        String fallback = TextPolicy.trimUnicodeWhitespace(catalogDefault == null ? "" : catalogDefault);
+        return fallback == null || fallback.isEmpty() ? DEFAULT_MODEL : fallback;
     }
 
     /**

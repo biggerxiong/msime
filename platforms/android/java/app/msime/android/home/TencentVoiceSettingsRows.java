@@ -35,15 +35,16 @@ final class TencentVoiceSettingsRows {
      * 处理，这里只接它的入口，避免第二套凭据写入逻辑。
      */
     static void render(Context context, GroupCard service, JSONObject voice, boolean hasSecretKey,
-                       Saver saver, Runnable editSecretKey) {
+                       String catalogDefaultModel, Saver saver, Runnable editSecretKey) {
         String appId = text(voice, APP_ID);
         service.nav("App ID", null, setLabel(appId), () -> editAppId(context, appId, saver));
         String secretId = text(voice, SECRET_ID);
         service.nav("SecretID", null, setLabel(secretId), () -> editSecretId(context, saver));
         service.nav("SecretKey", null, hasSecretKey ? "已设置" : "未设置", editSecretKey);
         String model = text(voice, MODEL);
-        service.nav("模型", null, model.isEmpty() ? "默认" : HomeTextPolicy.shortLabel(model),
-            () -> editModel(context, model, saver));
+        String shown = TencentAsrCodec.displayedModel(model, catalogDefaultModel);
+        service.nav("模型", null, HomeTextPolicy.shortLabel(shown),
+            () -> editModel(context, model, shown, saver));
     }
 
     static boolean validAppId(String value) {
@@ -89,8 +90,8 @@ final class TencentVoiceSettingsRows {
         dialog.show();
     }
 
-    private static void editModel(Context context, String current, Saver saver) {
-        InputDialog dialog = new InputDialog(context, "模型", "留空使用腾讯云混元的默认模型");
+    private static void editModel(Context context, String current, String defaultModel, Saver saver) {
+        InputDialog dialog = new InputDialog(context, "模型", "留空使用 " + defaultModel);
         EditText field = dialog.addField("模型", current, InputType.TYPE_CLASS_TEXT);
         dialog.setValidator(values -> {
             boolean valid = validModel(values.get(0));

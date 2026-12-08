@@ -616,6 +616,12 @@ public final class DoubaoStreamSessionSmoke {
                 && !TencentAsrCodec.validModel("bad/model")
                 && !TencentAsrCodec.validModel("x".repeat(129)),
             "腾讯云模型拒绝空格、中文、斜杠和超过 128 字节");
+        check(TencentAsrCodec.displayedModel("", "Hy-ASR-3.0-preview").equals("Hy-ASR-3.0-preview")
+                && TencentAsrCodec.displayedModel("  ", null).equals(TencentAsrCodec.DEFAULT_MODEL)
+                && TencentAsrCodec.displayedModel(null, "  ").equals(TencentAsrCodec.DEFAULT_MODEL)
+                && TencentAsrCodec.displayedModel(" 16k_zh ", "Hy-ASR-3.0-preview").equals("16k_zh")
+                && TencentAsrCodec.displayedModel("", " Hy-ASR-3.0-preview ").equals("Hy-ASR-3.0-preview"),
+            "留空的腾讯云模型在设置页显示目录默认名，已保存的名字原样显示");
     }
 
     /**

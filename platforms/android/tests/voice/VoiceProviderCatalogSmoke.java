@@ -9,7 +9,7 @@ public final class VoiceProviderCatalogSmoke {
         if (!condition) throw new AssertionError(message);
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         var asr = new ArrayList<>(List.of(new VoiceProviderCatalog.Provider("future-asr", "合成识别")));
         var polish = new ArrayList<>(List.of(new VoiceProviderCatalog.Provider("future-polish", "合成润色")));
         var endpoints = List.of(
@@ -46,6 +46,30 @@ public final class VoiceProviderCatalogSmoke {
         check(!unavailable.available() && unavailable.asr().isEmpty() && unavailable.polish().isEmpty(),
             "失败时不提供第二份服务目录");
         check(unavailable.asrLabel("future-asr").equals("future-asr"), "读取失败仍显示当前配置");
+        check(unavailable.defaultModel("tencent").isEmpty(), "目录不可用时不编造默认模型");
+        String catalogJson = "{\"ok\":true,\"value\":{"
+            + "\"asr\":["
+            + "{\"id\":\"doubao\",\"title\":\"豆包\",\"endpoint\":\"wss://example.invalid/first\",\"model\":\"\"},"
+            + "{\"id\":\"tencent\",\"title\":\"腾讯云 · 混元\",\"endpoint\":\"wss://asr.example.invalid/asr/v2\","
+            + "\"model\":\"Hy-ASR-3.0-preview\"},"
+            + "{\"id\":\"custom\",\"title\":\"自定义\",\"endpoint\":\"\",\"model\":\"\"}"
+            + "],"
+            + "\"polish\":[{\"id\":\"future-polish\",\"title\":\"合成润色\",\"endpoint\":\"https://example.invalid\",\"model\":\"m\"}],"
+            + "\"doubao_stream_endpoints\":["
+            + "{\"id\":\"first\",\"label\":\"合成整句\",\"title\":\"合成整句说明\",\"endpoint\":\"wss://example.invalid/first\"}"
+            + "]}}";
+        var parsed = VoiceProviderCatalog.parse(catalogJson);
+        check(parsed.defaultModel("tencent").equals("Hy-ASR-3.0-preview")
+                && parsed.defaultModel("doubao").isEmpty()
+                && parsed.defaultModel("custom").isEmpty()
+                && parsed.defaultModel(null).isEmpty(),
+            "只记下非空的默认识别模型，豆包的空模型不让整份目录作废");
+        try {
+            VoiceProviderCatalog.parse(catalogJson.replace("\"Hy-ASR-3.0-preview\"", "7"));
+            throw new AssertionError("模型不是字符串时目录必须作废");
+        } catch (org.json.JSONException expected) {
+            check(true, "非字符串模型拒绝");
+        }
         System.out.println("Android shared voice catalog: snapshot and presentation passed");
     }
 }

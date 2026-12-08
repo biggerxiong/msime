@@ -99,6 +99,9 @@ inline constexpr std::wstring_view doubao_default_resource_id = L"volc.seedasr.s
 inline constexpr std::wstring_view tencent_default_endpoint =
     L"wss://asr.cloud.tencent.com/asr/v2";
 
+// 目录没有给出默认模型时，设置页仍显示这一项。与共享目录的 `Hy-ASR-3.0-preview` 相同。
+inline constexpr std::wstring_view tencent_default_model = L"Hy-ASR-3.0-preview";
+
 inline wchar_t ascii_fold(wchar_t value) {
   return value >= L'A' && value <= L'Z'
              ? static_cast<wchar_t>(value + (L'a' - L'A'))
@@ -213,6 +216,17 @@ inline bool tencent_model_saveable(std::wstring_view value) {
       return false;
   }
   return true;
+}
+
+// 腾讯云留空的识别模型在设置页显示目录里的默认模型名；已经保存的名字原样显示，这里不写回偏好。
+// 其他服务的空模型仍保持空白，不把它们的下拉从「自定义」改成预置项。
+inline std::wstring tencent_model_display(std::wstring_view stored, std::wstring_view provider,
+                                          std::wstring_view default_model) {
+  const auto trimmed = std::wstring(shared_trim(stored));
+  if (!trimmed.empty() || !is_tencent_asr(provider))
+    return trimmed;
+  const auto fallback = std::wstring(shared_trim(default_model));
+  return fallback.empty() ? std::wstring(tencent_default_model) : fallback;
 }
 
 // 「测试配置」实际发给共享层的地址：腾讯云只用目录里的固定基地址，绝不使用之前保存的其他服务地址。
