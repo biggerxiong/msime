@@ -54,6 +54,10 @@ public final class DoubaoStreamSessionSmoke {
         tencentPacingDoesNotAccumulateSendLatency();
         tencentStopBeforeHandshakeEndsEmptyQuickly();
         tencentEmptyCaptureDoesNotSendEnd();
+        tencentSendsAudioCapturedBeforeHandshake();
+        tencentUploadsQueuedAudioWhenHandshakeArrivesAfterStop();
+        tencentStopWithAudioTimesOutWithoutSending();
+        tencentQueueOverflowFailsWithoutSending();
         System.out.println("DoubaoStreamSessionSmoke passed");
     }
 
@@ -302,7 +306,8 @@ public final class DoubaoStreamSessionSmoke {
     }
 
     /**
-     * 腾讯云在业务握手之前一帧音频都不发：握手迟迟不来时按超时结束，麦克风一次都不读。
+     * 腾讯云在业务握手之前一帧音频都不发：握手迟迟不来时按超时结束。
+     * 麦克风在等待期间已经开始读，读到的 PCM 留在本机队列里，超时后整段丢掉。
      */
     private static void tencentWaitsForHandshakeBeforeAudio() throws Exception {
         Harness harness = Harness.tencent();
@@ -311,7 +316,7 @@ public final class DoubaoStreamSessionSmoke {
         DoubaoStreamSession.Outcome outcome = harness.run();
         check(outcome.text() == null && outcome.failure() == HttpAsrRecognizer.Failure.TIMEOUT,
             "握手超时按超时结束");
-        check(harness.microphone.reads.get() == 0, "握手前不读麦克风");
+        check(harness.microphone.reads.get() > 0, "握手等待期间要读麦克风");
         check(harness.connection.sends.isEmpty(), "握手前不发任何帧");
     }
 
@@ -323,7 +328,6 @@ public final class DoubaoStreamSessionSmoke {
         DoubaoStreamSession.Outcome outcome = harness.run();
         check(outcome.text() == null && outcome.failure() == HttpAsrRecognizer.Failure.SERVICE,
             "认证失败归到服务配置");
-        check(harness.microphone.reads.get() == 0, "错误帧之前不读麦克风");
         check(harness.connection.sends.isEmpty(), "错误帧之前不发音频");
     }
 
@@ -702,10 +706,12 @@ public final class DoubaoStreamSessionSmoke {
         check(spanMillis > 450, "仍要按约 200ms 一帧排期");
     }
 
-    /** 握手没到就松手：立即按空结果收尾，不等满握手期限，也不发空 end。 */
+    /** 握手没到就松手、而且一个样点都没录到：立即按空结果收尾，不等满握手期限，也不发空 end。 */
     private static void tencentStopBeforeHandshakeEndsEmptyQuickly() throws Exception {
         Harness harness = Harness.tencent();
         harness.handshakeTimeoutMillis = 5_000;
+        // 假麦克风不按实时速度读。不限制的话这 100 ms 会积下真实字节，会话必须改去等握手。
+        harness.microphone.maxRead = 0;
         Thread stopper = new Thread(() -> {
             try {
                 Thread.sleep(100);
@@ -723,8 +729,105 @@ public final class DoubaoStreamSessionSmoke {
         check(outcome.text() == null && outcome.failure() == HttpAsrRecognizer.Failure.EMPTY,
             "没等到握手就松手按空结果收尾");
         check(elapsedMillis < 2_000, "松手后立即收尾，不等满五秒握手期限");
-        check(harness.microphone.reads.get() == 0, "握手前不读麦克风");
+        check(harness.microphone.reads.get() > 0, "松手前已经碰过麦克风");
         check(harness.connection.sends.isEmpty(), "不发任何帧，包括空 end");
+    }
+
+    /** 握手到达之前已经读到的 PCM 先留在本机，握手成功后按原样发出，不能把开头丢掉。 */
+    private static void tencentSendsAudioCapturedBeforeHandshake() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.handshakeTimeoutMillis = 2_000;
+        harness.limit = 100_000;
+        AtomicBoolean handshakeSeen = new AtomicBoolean();
+        AtomicBoolean sentBeforeHandshake = new AtomicBoolean();
+        harness.connection.onSend = () -> {
+            if (!handshakeSeen.get()) sentBeforeHandshake.set(true);
+        };
+        harness.onRead = index -> {
+            if (index == 2) {
+                handshakeSeen.set(true);
+                harness.server.push(text("HANDSHAKE"));
+            }
+            if (index == 4) harness.stopped.set(true);
+        };
+        harness.connection.onTextEnd = () -> harness.server.push(text("FINAL"));
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        check(outcome.failure() == null && "最终".equals(outcome.text()),
+            "握手前录到的音频在握手后发出");
+        check(!sentBeforeHandshake.get(), "业务握手之前不发音频");
+        int pcm = 0;
+        for (Sent sent : harness.connection.sends) {
+            if (sent.opcode() == WebSocketFrames.OPCODE_BINARY) pcm += sent.payload().length;
+        }
+        check(pcm >= 20, "至少发出握手前已经读到的音频");
+        Sent last = harness.connection.sends.get(harness.connection.sends.size() - 1);
+        check(TencentAsrCodec.END_FRAME.equals(new String(last.payload(), StandardCharsets.UTF_8)),
+            "最后仍是 end");
+    }
+
+    /** 松手时队列里已经有 PCM、握手还没到：等到握手再按原样上传，不把这段当成空结果丢掉。 */
+    private static void tencentUploadsQueuedAudioWhenHandshakeArrivesAfterStop() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.handshakeTimeoutMillis = 2_000;
+        harness.limit = 100_000;
+        harness.onRead = index -> {
+            if (index == 2) harness.stopped.set(true);
+        };
+        Thread handshake = new Thread(() -> {
+            try {
+                Thread.sleep(150);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            harness.server.push(text("HANDSHAKE"));
+        }, "smoke-late-handshake");
+        handshake.setDaemon(true);
+        harness.connection.onTextEnd = () -> harness.server.push(text("FINAL"));
+        long started = System.nanoTime();
+        handshake.start();
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        check(outcome.failure() == null && "最终".equals(outcome.text()),
+            "松手后等到握手再上传");
+        int pcm = 0;
+        for (Sent sent : harness.connection.sends) {
+            if (sent.opcode() == WebSocketFrames.OPCODE_BINARY) pcm += sent.payload().length;
+        }
+        check(pcm >= 20, "松手前录到的音频要发出去");
+        check(elapsedMillis < 2_000, "握手到来后就上传，不用等满期限");
+    }
+
+    /** 松手时已经有 PCM，但握手直到期限都没来：按超时结束，不把队列里的音频发出去。 */
+    private static void tencentStopWithAudioTimesOutWithoutSending() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.handshakeTimeoutMillis = 200;
+        harness.onRead = index -> {
+            if (index == 2) harness.stopped.set(true);
+        };
+        long started = System.nanoTime();
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        check(outcome.text() == null && outcome.failure() == HttpAsrRecognizer.Failure.TIMEOUT,
+            "有音频但握手没到按超时结束");
+        check(harness.connection.sends.isEmpty(), "超时后不上传已经录到的音频");
+        check(harness.microphone.reads.get() >= 2, "松手前已经读到音频");
+        check(elapsedMillis < 2_000, "按握手期限结束，不多等");
+    }
+
+    /** 假麦克风读得比实时快，握手期限加一秒的队列会被撑满：整段失败，一帧都不发。 */
+    private static void tencentQueueOverflowFailsWithoutSending() throws Exception {
+        Harness harness = Harness.tencent();
+        harness.chunkBytes = TencentAsrCodec.CHUNK_BYTES;
+        harness.handshakeTimeoutMillis = 5_000;
+        harness.limit = 10_000_000;
+        long started = System.nanoTime();
+        DoubaoStreamSession.Outcome outcome = harness.run();
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        check(outcome.text() == null && outcome.failure() == HttpAsrRecognizer.Failure.PACKET,
+            "队列满按音频包失败，不提交半截结果");
+        check(harness.connection.sends.isEmpty(), "队列满之后不发音频，也不发 end");
+        check(elapsedMillis < 2_000, "队列满要马上失败，不能先干等握手期限");
     }
 
     /** 握手到了但一帧 PCM 都没读到：空结果，不发空 end。 */
@@ -898,6 +1001,8 @@ public final class DoubaoStreamSessionSmoke {
         volatile boolean failWrites;
         /** 模拟服务端已收到 end 并回了 final、但本地写端仍报错的竞态。 */
         volatile boolean failEndWritesAfterFinal;
+        /** 每次 send 一开始就调用，用来确认音频没有抢在业务握手之前发出。 */
+        volatile Runnable onSend = () -> { };
         private volatile boolean aborted;
 
         FakeConnection(ServerStream server) {
@@ -905,6 +1010,7 @@ public final class DoubaoStreamSessionSmoke {
         }
 
         @Override public synchronized void send(int opcode, byte[] payload) throws IOException {
+            onSend.run();
             if (aborted || failWrites) throw new IOException("synthetic closed connection");
             if (opcode == WebSocketFrames.OPCODE_BINARY && binarySendDelayMillis > 0) {
                 try {
