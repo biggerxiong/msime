@@ -297,7 +297,7 @@ final class TencentVoiceClient: @unchecked Sendable {
     }
   }
 
-  /// 合并成 200ms 的帧，按上一帧的应发时刻排期：发送耗时只平移一次、不逐帧累积；落后超过
+  /// 合并成 200ms 的帧。返回值就是下一帧的应发时刻：发送耗时只平移一次、不逐帧累积；落后超过
   /// 一帧时从当前时刻重排，不连续补发。与鸿蒙、Android、Windows、Linux 的节拍语义一致。
   private func send(pcm: AsyncStream<Data>, state: TencentStreamState) async throws {
     var pending = Data()
@@ -328,11 +328,12 @@ final class TencentVoiceClient: @unchecked Sendable {
     try await transport.send(text: Self.endFrame)
   }
 
-  /// 发送一帧并返回下一帧的应发时刻。`scheduledAt` 是上一帧的应发时刻，不是完成时刻。
+  /// 发送一帧并返回下一帧的应发时刻。`scheduledAt` 是这一帧的应发时刻（上一帧的返回值）；
+  /// 第一次传 nil，表示马上发。不要在入口再加 200 ms：返回值已经是下一帧的时刻，再加一次会变成半速。
   private func send(_ frame: Data, scheduledAt: ContinuousClock.Instant?,
                     state: TencentStreamState) async throws -> ContinuousClock.Instant {
     let now = ContinuousClock.now
-    let scheduled = scheduledAt?.advanced(by: .milliseconds(200)) ?? now
+    let scheduled = scheduledAt ?? now
     if now < scheduled {
       try await ContinuousClock().sleep(until: scheduled)
     }
