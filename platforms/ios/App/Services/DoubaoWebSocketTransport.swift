@@ -131,6 +131,24 @@ final class DoubaoWebSocketTransport: NSObject, URLSessionWebSocketDelegate, Dou
     }
   }
 
+  /// 腾讯云流式识别的结束帧走文本消息；复用同一个已建立的连接和重定向拒绝策略，不另开连接，也不带鉴权头。
+  func send(text: String) async throws {
+    let task = stateLock.withLock { connection?.isConnected == true ? connection?.task : nil }
+    guard let task else { throw Failure.notConnected }
+    try await task.send(.string(text))
+  }
+
+  /// 读取一条文本消息；腾讯云只回文本帧，收到二进制帧时按连接不可用处理。
+  func receiveText() async throws -> String {
+    let task = stateLock.withLock { connection?.isConnected == true ? connection?.task : nil }
+    guard let task else { throw Failure.notConnected }
+    switch try await task.receive() {
+    case .string(let text): return text
+    case .data: throw Failure.closed
+    @unknown default: throw Failure.closed
+    }
+  }
+
   func finish() {
     guard let current = detachConnection() else { return }
     current.task.cancel(with: .normalClosure, reason: nil)

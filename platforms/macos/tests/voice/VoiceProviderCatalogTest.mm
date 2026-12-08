@@ -20,8 +20,19 @@ int main()
         NSArray *titles = MSIMEVoiceASRProviderTitles();
         assert([identifiers isEqual:expected]);
         assert(titles.count == identifiers.count);
+        BOOL sawTencent = NO;
         for (const auto &preset : msime::voice::kAsrProviders) {
             NSString *identifier = CatalogText(preset.id);
+            // 腾讯云要三项凭据和独立窗口，冻结的通用回退页不提供；共享目录和默认模型仍在。
+            if ([identifier isEqual:@"tencent"]) {
+                sawTencent = YES;
+                assert(![identifiers containsObject:identifier]);
+                assert([CatalogText(preset.model) isEqual:@"Hy-ASR-3.0-preview"]);
+                assert(!MSIMEVoiceASRProviderUsesService(identifier));
+                assert(MSIMEVoiceASRProviderDefaultEndpoint(identifier).length == 0);
+                assert(MSIMEVoiceASRProviderDefaultModel(identifier).length == 0);
+                continue;
+            }
             NSUInteger index = [identifiers indexOfObject:identifier];
             assert(index != NSNotFound);
             assert([titles[index] isEqual:CatalogText(preset.title)]);
@@ -29,6 +40,7 @@ int main()
             assert([MSIMEVoiceASRProviderDefaultModel(identifier) isEqual:CatalogText(preset.model)]);
             assert(MSIMEVoiceASRProviderUsesService(identifier));
         }
+        assert(sawTencent);
         assert([titles[titles.count - 2] isEqual:@"macOS 系统识别"]);
         assert([titles.lastObject isEqual:@"本地模型"]);
         for (NSString *identifier in @[@"system", @"local"]) {

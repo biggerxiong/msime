@@ -4,6 +4,7 @@
 #import "VoiceSettings.h"
 #import "../settings/SettingsLayout.h"
 NSNotificationName const MSIMEVoiceProviderSettingsDidChangeNotification = @"MSIMEClientVoiceProviderSettingsDidChange";
+NSString *const MSIMEVoiceProviderSettingsChangedFieldsKey = @"MSIMEClientVoiceProviderSettingsChangedFields";
 #import <Security/Security.h>
 #import "../core/WindowPresentation.h"
 #import "../core/EditionIdentity.h"
@@ -46,7 +47,10 @@ NSArray<NSDictionary<NSString *, NSString *> *> *ProviderSpecs()
             if (remote[identifier]) [ordered addObject:remote[identifier]];
         for (const auto &preset : msime::voice::kAsrProviders) {
             NSString *identifier = text(preset.id);
-            if (![priority containsObject:identifier]) [ordered addObject:remote[identifier]];
+            // 腾讯云要三项凭据和独立窗口，这个冻结的通用回退页不展示它；已选腾讯云时由
+            // 视图保留一个禁用的当前项，不能改写成本地识别再保存。
+            if (![priority containsObject:identifier] && ![identifier isEqual:@"tencent"])
+                [ordered addObject:remote[identifier]];
         }
         [ordered addObjectsFromArray:@[
             @{@"id" : @"system", @"title" : @"macOS 系统识别", @"endpoint" : @"", @"model" : @""},
@@ -202,43 +206,45 @@ static NSString *StringSetting(NSDictionary *saved, NSString *key, NSString *fal
     return [value isKindOfClass:[NSString class]] ? (NSString *)value : fallback;
 }
 
-static NSString *SharedSetting(NSString *key, NSString *fallback)
+static NSString *SharedSetting(NSUserDefaults *defaults, NSString *key, NSString *fallback)
 {
     NSString *sharedKey = MSIMEVoiceProviderSharedKeys()[key];
     return MSIMEVoiceProviderSharedSetting(
-        sharedKey ? [NSUserDefaults.standardUserDefaults objectForKey:sharedKey] : nil, fallback);
+        sharedKey ? [defaults objectForKey:sharedKey] : nil, fallback);
 }
 
-+ (instancetype)loadSettings
+// 测试入口只替换默认值域并关闭钥匙串；生产走同一套读取、校验和保存代码。回退页测试不碰真实
+// 钥匙串，也不把合成凭据写进本机默认值。
++ (instancetype)loadSettingsWithDefaults:(NSUserDefaults *)defaults useKeychain:(BOOL)useKeychain
 {
     MetasequoiaVoiceProviderSettings *value = [self new];
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     NSDictionary *saved = [defaults dictionaryForKey:@"voiceInput"];
     if (!saved)
         saved = @{};
-    NSString *rawProvider =
-        SharedSetting(@"provider", @"local").lowercaseString;
-    if (![MSIMEVoiceASRProviderIDs() containsObject:rawProvider])
+    NSString *rawProvider = SharedSetting(defaults, @"provider", @"local").lowercaseString;
+    if (![MSIMEVoiceASRProviderIDs() containsObject:rawProvider] &&
+        ![rawProvider isEqual:@"tencent"])
         rawProvider = @"local";
+    const BOOL readOnlyTencent = [rawProvider isEqual:@"tencent"];
     value.provider = rawProvider;
-    value.endpoint = SharedSetting(@"endpoint", @"");
-    value.model = SharedSetting(@"model", @"");
+    value.endpoint = SharedSetting(defaults, @"endpoint", @"");
+    value.model = SharedSetting(defaults, @"model", @"");
     if (value.endpoint.length == 0)
         value.endpoint = MSIMEVoiceASRProviderDefaultEndpoint(rawProvider);
     if (value.model.length == 0)
         value.model = MSIMEVoiceASRProviderDefaultModel(rawProvider);
-    value.modelPath = SharedSetting(@"modelPath", @"");
+    value.modelPath = SharedSetting(defaults, @"modelPath", @"");
     id polishEnabled = saved[@"polishEnabled"];
     value.polishEnabled =
         [polishEnabled isKindOfClass:[NSNumber class]] || [polishEnabled isKindOfClass:[NSString class]]
             ? [polishEnabled boolValue]
             : NO;
-    value.polishEndpoint = SharedSetting(@"polishEndpoint", MSIMEVoicePolishDefaultEndpoint);
-    value.polishModel = SharedSetting(@"polishModel", MSIMEVoicePolishDefaultModel);
-    value.polishPromptID = MSIMEPolishPromptIdentifierOrDefault(SharedSetting(@"polishPromptID", @""));
-    value.polishPromptCustom1 = SharedSetting(@"polishPromptCustom1", @"");
-    value.polishPromptCustom2 = SharedSetting(@"polishPromptCustom2", @"");
-    value.polishPromptCustom3 = SharedSetting(@"polishPromptCustom3", @"");
+    value.polishEndpoint = SharedSetting(defaults, @"polishEndpoint", MSIMEVoicePolishDefaultEndpoint);
+    value.polishModel = SharedSetting(defaults, @"polishModel", MSIMEVoicePolishDefaultModel);
+    value.polishPromptID = MSIMEPolishPromptIdentifierOrDefault(SharedSetting(defaults, @"polishPromptID", @""));
+    value.polishPromptCustom1 = SharedSetting(defaults, @"polishPromptCustom1", @"");
+    value.polishPromptCustom2 = SharedSetting(defaults, @"polishPromptCustom2", @"");
+    value.polishPromptCustom3 = SharedSetting(defaults, @"polishPromptCustom3", @"");
     // 存着别的平台的录音后端时，宿主录音用系统默认设备（MSIMEVoiceCaptureDeviceUID），窗口照实显示「自动」。
     id sharedCaptureDevice = [defaults objectForKey:@"MSIMEClientVoiceCaptureDevice"];
     if (!MSIMEVoiceCaptureBackendSupported([defaults objectForKey:@"MSIMEClientVoiceCaptureBackend"]))
@@ -247,13 +253,15 @@ static NSString *SharedSetting(NSString *key, NSString *fallback)
         value.captureDevice = [sharedCaptureDevice isKindOfClass:NSString.class]
             ? sharedCaptureDevice : StringSetting(saved, @"captureDevice", @"");
     value.tokenSlots = MSIMEValidVoiceTokenSlots([defaults objectForKey:@"MSIMEClientVoiceASRTokens"]) ?: @{};
-    const BOOL serviceProvider = MSIMEVoiceASRProviderUsesService(rawProvider);
+    const BOOL serviceProvider = !readOnlyTencent && MSIMEVoiceASRProviderUsesService(rawProvider);
+    // 已选腾讯云时 ASR 参数和 SecretKey 归独立窗口，冻结页不读钥匙串里的 ASR 凭据，更不能在
+    // 保存润色或设备时把它写回；腾讯自己的 token 槽位仍留在本地映射里供运行时会话读取。
     NSString *sharedToken = serviceProvider
         ? MSIMEVoiceTokenForProvider(defaults, @"MSIMEClientVoiceASRTokens", rawProvider,
                                      [defaults stringForKey:@"MSIMEClientVoiceASRToken"])
         : @"";
-    value.token = sharedToken.length ? sharedToken
-        : (serviceProvider ? ReadToken(@"asr", rawProvider, value.endpoint) : @"");
+    value.token = readOnlyTencent ? @"" : (sharedToken.length ? sharedToken
+        : (serviceProvider && useKeychain ? ReadToken(@"asr", rawProvider, value.endpoint) : @""));
     if (serviceProvider && value.token.length) {
         NSMutableDictionary *slots = [value.tokenSlots mutableCopy];
         slots[rawProvider] = value.token;
@@ -263,10 +271,16 @@ static NSString *SharedSetting(NSString *key, NSString *fallback)
     NSString *sharedPolishToken = MSIMEVoiceTokenForProvider(
         defaults, @"MSIMEClientVoicePolishTokens", polishProvider,
         [defaults stringForKey:@"MSIMEClientVoicePolishToken"]);
-    value.polishToken = sharedPolishToken.length
+    value.polishToken = sharedPolishToken.length || !useKeychain
         ? sharedPolishToken : ReadToken(@"polish", polishProvider, value.polishEndpoint);
     return value;
 }
+
++ (instancetype)loadSettings
+{
+    return [self loadSettingsWithDefaults:NSUserDefaults.standardUserDefaults useKeychain:YES];
+}
+
 - (BOOL)validate:(NSError **)error
 {
     NSString *message = nil, *scope = MSIMEVoiceProviderRecognitionScope;
@@ -276,6 +290,11 @@ static NSString *SharedSetting(NSString *key, NSString *fallback)
         NSString *manifest = [self.modelPath stringByAppendingPathComponent:@"msime-model.json"];
         if (!IsRegularDirectory(self.modelPath) || !IsRegularFile(manifest))
             message = @"请选择已下载的本地语音模型目录。";
+    }
+    else if ([self.provider isEqualToString:@"tencent"])
+    {
+        // 已选腾讯云时这个冻结的通用回退页只读识别参数；凭据和识别参数由独立窗口校验并保存。
+        // 旧表单里的空地址、空模型不能挡住润色或录音设备的保存。
     }
     else if (![MSIMEVoiceASRProviderIDs() containsObject:self.provider])
         message = @"请选择识别方式。";
@@ -300,54 +319,72 @@ static NSString *SharedSetting(NSString *key, NSString *fallback)
     }
     return YES;
 }
-- (BOOL)save:(NSError **)error
+
+- (BOOL)saveWithDefaults:(NSUserDefaults *)defaults useKeychain:(BOOL)useKeychain error:(NSError **)error
 {
     if (![self validate:error])
         return NO;
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    const BOOL readOnlyTencent = [self.provider.lowercaseString isEqual:@"tencent"];
     NSString *previousProvider = [defaults stringForKey:@"MSIMEClientVoiceASRProvider"] ?: @"";
     NSString *previousEndpoint = [defaults stringForKey:@"MSIMEClientVoiceASREndpoint"] ?: @"";
     NSString *polishProvider = [defaults stringForKey:@"MSIMEClientVoicePolishProvider"] ?: MSIMEVoicePolishDefaultProvider;
     NSString *previousPolishEndpoint = [defaults stringForKey:@"MSIMEClientVoicePolishEndpoint"] ?: @"";
-    const BOOL serviceProvider = MSIMEVoiceASRProviderUsesService(self.provider);
+    const BOOL serviceProvider = !readOnlyTencent && MSIMEVoiceASRProviderUsesService(self.provider);
     const BOOL changedProvider = previousProvider.length &&
         ![previousProvider.lowercaseString isEqual:self.provider.lowercaseString];
     NSString *previousToken = [self.tokenSlots[previousProvider] isKindOfClass:NSString.class]
         ? self.tokenSlots[previousProvider] : @"";
-    const BOOL migratePrevious = changedProvider && MSIMEVoiceASRProviderUsesService(previousProvider) &&
-        previousEndpoint.length && previousToken.length;
-    if ((migratePrevious && !WriteToken(@"asr", previousProvider, previousEndpoint, previousToken, error)) ||
-        (serviceProvider && !WriteToken(@"asr", self.provider, self.endpoint, self.token, error)) ||
-        !WriteToken(@"polish", polishProvider, self.polishEndpoint, self.polishToken, error))
-        return NO;
+    const BOOL migratePrevious = !readOnlyTencent && changedProvider &&
+        MSIMEVoiceASRProviderUsesService(previousProvider) && previousEndpoint.length && previousToken.length;
+    // 腾讯只读识别状态下 ASR 凭据归独立窗口：不写、不迁移、也不按旧地址删除任何 ASR 钥匙串项，
+    // 只保存润色密钥。用户主动切到别的服务时仍按原逻辑迁移和写入。
+    if (useKeychain)
+    {
+        if (!readOnlyTencent &&
+            ((migratePrevious && !WriteToken(@"asr", previousProvider, previousEndpoint, previousToken, error)) ||
+             (serviceProvider && !WriteToken(@"asr", self.provider, self.endpoint, self.token, error))))
+            return NO;
+        if (!WriteToken(@"polish", polishProvider, self.polishEndpoint, self.polishToken, error))
+            return NO;
+    }
     // An endpoint edit for the same provider retires that provider's old
     // credential. Switching providers preserves the provider being left.
-    if (MSIMEVoiceProviderShouldDeletePreviousCredential(previousProvider, previousEndpoint,
+    if (useKeychain && !readOnlyTencent &&
+        MSIMEVoiceProviderShouldDeletePreviousCredential(previousProvider, previousEndpoint,
                                                          self.provider, self.endpoint))
         DeleteToken(@"asr", previousProvider, previousEndpoint);
-    if (previousPolishEndpoint.length &&
+    if (useKeychain && previousPolishEndpoint.length &&
         ![MSIMEVoiceProviderCredentialAccount(@"polish", polishProvider, previousPolishEndpoint)
             isEqual:MSIMEVoiceProviderCredentialAccount(@"polish", polishProvider, self.polishEndpoint)])
         DeleteToken(@"polish", polishProvider, previousPolishEndpoint);
-    [defaults setObject:@{
-        @"provider" : self.provider,
-        @"endpoint" : self.endpoint,
-        @"model" : self.model,
-        @"modelPath" : self.modelPath,
-        @"polishEnabled" : @(self.polishEnabled),
-        @"polishEndpoint" : self.polishEndpoint,
-        @"polishModel" : self.polishModel,
-        @"captureDevice" : self.captureDevice ?: @""
+    NSMutableDictionary *savedInput = [[defaults dictionaryForKey:@"voiceInput"] mutableCopy];
+    if (![savedInput isKindOfClass:NSMutableDictionary.class]) savedInput = [NSMutableDictionary dictionary];
+    if (readOnlyTencent)
+    {
+        // 只合并这个页面拥有的润色与设备字段；provider、endpoint、model、modelPath 和 ASR token
+        // 都由独立腾讯窗口维护，不能用这里的旧值覆盖。
+        savedInput[@"polishEnabled"] = @(self.polishEnabled);
+        savedInput[@"polishEndpoint"] = self.polishEndpoint;
+        savedInput[@"polishModel"] = self.polishModel;
+        savedInput[@"captureDevice"] = self.captureDevice ?: @"";
     }
-                                              forKey:@"voiceInput"];
+    else
+    {
+        savedInput = [@{
+            @"provider" : self.provider,
+            @"endpoint" : self.endpoint,
+            @"model" : self.model,
+            @"modelPath" : self.modelPath,
+            @"polishEnabled" : @(self.polishEnabled),
+            @"polishEndpoint" : self.polishEndpoint,
+            @"polishModel" : self.polishModel,
+            @"captureDevice" : self.captureDevice ?: @""
+        } mutableCopy];
+    }
+    [defaults setObject:savedInput forKey:@"voiceInput"];
     // What the input method actually reads on the next recording. Driven by the shared key table so a
     // field added to this window cannot be saved into the private dictionary alone.
     NSMutableDictionary *values = [@{
-        @"provider" : self.provider,
-        @"endpoint" : self.endpoint,
-        @"model" : self.model,
-        @"modelPath" : self.modelPath,
-        @"token" : self.token,
         @"polishEndpoint" : self.polishEndpoint,
         @"polishModel" : self.polishModel,
         @"polishToken" : self.polishToken,
@@ -357,6 +394,14 @@ static NSString *SharedSetting(NSString *key, NSString *fallback)
         @"polishPromptCustom3" : self.polishPromptCustom3 ?: @"",
         @"captureDevice" : self.captureDevice ?: @""
     } mutableCopy];
+    if (!readOnlyTencent)
+    {
+        values[@"provider"] = self.provider;
+        values[@"endpoint"] = self.endpoint;
+        values[@"model"] = self.model;
+        values[@"modelPath"] = self.modelPath;
+        values[@"token"] = self.token;
+    }
     BOOL writeCaptureDevice = YES;
     NSString *captureBackend = MSIMEVoiceProviderCaptureBackendForSaving(
         [defaults objectForKey:@"MSIMEClientVoiceCaptureBackend"], self.captureDevice, &writeCaptureDevice);
@@ -367,18 +412,32 @@ static NSString *SharedSetting(NSString *key, NSString *fallback)
     NSDictionary<NSString *, NSString *> *sharedKeys = MSIMEVoiceProviderSharedKeys();
     for (NSString *field in values)
         [defaults setObject:values[field] forKey:sharedKeys[field]];
-    [defaults setObject:MSIMEVoiceProviderTokenSlotsByUpdating(
-                            self.tokenSlots ?: [defaults objectForKey:@"MSIMEClientVoiceASRTokens"], self.provider,
-                            self.token, serviceProvider)
-                 forKey:@"MSIMEClientVoiceASRTokens"];
+    if (!readOnlyTencent)
+        // 基底是磁盘上现在的分槽，不是窗口打开时拍下的 self.tokenSlots：腾讯窗口可能在回退页开着时
+        // 写入新的 SecretKey，整份回写旧快照会把它盖掉。只更新当前服务这一格。
+        [defaults setObject:MSIMEVoiceProviderTokenSlotsByUpdating(
+                                [defaults objectForKey:@"MSIMEClientVoiceASRTokens"], self.provider,
+                                self.token, serviceProvider)
+                     forKey:@"MSIMEClientVoiceASRTokens"];
     [defaults setObject:MSIMEVoiceProviderTokenSlotsByUpdating(
                             [defaults objectForKey:@"MSIMEClientVoicePolishTokens"], polishProvider,
                             self.polishToken, YES)
                  forKey:@"MSIMEClientVoicePolishTokens"];
     [defaults setBool:self.polishEnabled forKey:@"MSIMEClientVoicePolish"];
-    [[NSNotificationCenter defaultCenter] postNotificationName:MSIMEVoiceProviderSettingsDidChangeNotification object:self];
+    NSDictionary *userInfo = readOnlyTencent
+        ? @{MSIMEVoiceProviderSettingsChangedFieldsKey: MSIMEVoiceReadOnlyTencentPreferenceFields()}
+        : nil;
+    [[NSNotificationCenter defaultCenter] postNotificationName:MSIMEVoiceProviderSettingsDidChangeNotification
+                                                        object:self
+                                                      userInfo:userInfo];
     return YES;
 }
+
+- (BOOL)save:(NSError **)error
+{
+    return [self saveWithDefaults:NSUserDefaults.standardUserDefaults useKeychain:YES error:error];
+}
+
 @end
 
 // The form is a view rather than a window's contents: the same controls are the 语音输入 page of
@@ -400,6 +459,10 @@ static NSString *SharedSetting(NSString *key, NSString *fallback)
     /// One message per card, on the card that owns the field it is about.
     NSTextField *_recognitionNotice, *_polishNotice;
     NSString *_loadedProvider;
+    /// 回退页当前显示的服务列表。腾讯云只在已选中时作为一个禁用的保留项出现，不进入
+    /// 共享目录导出的公开列表，也不能在这个页面保存。
+    NSArray<NSString *> *_formProviderIDs;
+    NSArray<NSString *> *_formProviderTitles;
     /// The endpoint each key on screen was entered for. A key is stored against the origin it was issued by, so moving the field to another origin leaves it behind, and that is when it has to go.
     NSString *_tokenEndpoint, *_polishTokenEndpoint;
     NSMutableDictionary<NSString *, NSString *> *_tokenDrafts;
@@ -533,8 +596,22 @@ static void ShowNotice(NSTextField *label, NSString *message, NSColor *color)
 {
     _loading = YES;
     MetasequoiaVoiceProviderSettings *value = [MetasequoiaVoiceProviderSettings loadSettings];
-    NSArray *providerIDs = MSIMEVoiceASRProviderIDs();
-    NSUInteger providerIndex = [providerIDs indexOfObject:value.provider];
+    NSMutableArray<NSString *> *providerIDs = [MSIMEVoiceASRProviderIDs() mutableCopy];
+    NSMutableArray<NSString *> *providerTitles = [MSIMEVoiceASRProviderTitles() mutableCopy];
+    if ([value.provider isEqual:@"tencent"])
+    {
+        NSUInteger index = [providerIDs indexOfObject:@"custom"];
+        if (index == NSNotFound) index = providerIDs.count > 2 ? providerIDs.count - 2 : 0;
+        [providerIDs insertObject:@"tencent" atIndex:index];
+        [providerTitles insertObject:@"腾讯云 · 混元（请在「腾讯云语音识别…」中设置）" atIndex:index];
+    }
+    _formProviderIDs = [providerIDs copy];
+    _formProviderTitles = [providerTitles copy];
+    [_provider removeAllItems];
+    [_provider addItemsWithTitles:_formProviderTitles];
+    for (NSUInteger index = 0; index < _formProviderIDs.count; ++index)
+        _provider.itemArray[index].enabled = ![_formProviderIDs[index] isEqual:@"tencent"];
+    NSUInteger providerIndex = [_formProviderIDs indexOfObject:value.provider];
     [_provider selectItemAtIndex:providerIndex == NSNotFound ? 0 : providerIndex];
     _endpoint.stringValue = value.endpoint;
     _model.stringValue = value.model;
@@ -594,6 +671,9 @@ static void ShowNotice(NSTextField *label, NSString *message, NSColor *color)
     [self updateEnabled:nil];
     ShowNotice(_recognitionNotice, nil, NSColor.systemRedColor);
     ShowNotice(_polishNotice, nil, NSColor.systemRedColor);
+    if ([value.provider isEqual:@"tencent"])
+        ShowNotice(_recognitionNotice, @"腾讯云凭据请使用输入法菜单的「腾讯云语音识别…」设置。",
+                   NSColor.secondaryLabelColor);
     _loading = NO;
 }
 
@@ -629,13 +709,20 @@ static void ShowNotice(NSTextField *label, NSString *message, NSColor *color)
     {
         _tokenDrafts[_loadedProvider] = _token.stringValue ?: @"";
     }
-    NSArray *providerIDs = MSIMEVoiceASRProviderIDs();
+    NSArray *providerIDs = _formProviderIDs ?: MSIMEVoiceASRProviderIDs();
     NSUInteger index = MIN((NSUInteger)_provider.indexOfSelectedItem, providerIDs.count - 1);
     NSString *provider = providerIDs[index];
-    _endpoint.stringValue = MSIMEVoiceProviderValueAfterSelection(
-        _endpoint.stringValue, MSIMEVoiceASRProviderDefaultEndpoint(provider), ProviderValues(@"endpoint"));
-    _model.stringValue = MSIMEVoiceProviderValueAfterSelection(
-        _model.stringValue, MSIMEVoiceASRProviderDefaultModel(provider), ProviderValues(@"model"));
+    const BOOL leavingTencent = [_loadedProvider isEqualToString:@"tencent"];
+    // 离开腾讯云时不能把它的固定 wss 地址或模型带给下一个服务；腾讯的默认值不在公开的
+    // 回退服务表里，靠 ProviderValues 识别不出来。
+    _endpoint.stringValue = leavingTencent
+        ? MSIMEVoiceASRProviderDefaultEndpoint(provider)
+        : MSIMEVoiceProviderValueAfterSelection(_endpoint.stringValue,
+              MSIMEVoiceASRProviderDefaultEndpoint(provider), ProviderValues(@"endpoint"));
+    _model.stringValue = leavingTencent
+        ? MSIMEVoiceASRProviderDefaultModel(provider)
+        : MSIMEVoiceProviderValueAfterSelection(_model.stringValue,
+              MSIMEVoiceASRProviderDefaultModel(provider), ProviderValues(@"model"));
     id draft = _tokenDrafts[provider];
     _token.stringValue = MSIMEVoiceASRProviderUsesService(provider)
         ? ([draft isKindOfClass:NSString.class] ? draft : ReadToken(@"asr", provider, _endpoint.stringValue))
@@ -658,14 +745,18 @@ static void ShowNotice(NSTextField *label, NSString *message, NSColor *color)
 - (void)updateEnabled:(id)sender
 {
     (void)sender;
-    NSArray *providerIDs = MSIMEVoiceASRProviderIDs();
+    NSArray *providerIDs = _formProviderIDs ?: MSIMEVoiceASRProviderIDs();
     NSString *provider = providerIDs[MIN((NSUInteger)_provider.indexOfSelectedItem, providerIDs.count - 1)];
     BOOL service = MSIMEVoiceASRProviderUsesService(provider);
+    BOOL tencent = [provider isEqualToString:@"tencent"];
     _endpointRow.hidden = !service;
     // Doubao's model is fixed by the endpoint it is reached through, so there is nothing to name.
     _modelRow.hidden = !service || [provider isEqualToString:@"doubao"];
     _tokenRow.hidden = !service;
     _modelPathRow.hidden = ![provider isEqualToString:@"local"];
+    _endpoint.enabled = service && !tencent;
+    _model.enabled = service && ![provider isEqualToString:@"doubao"] && !tencent;
+    _token.enabled = service && !tencent;
     BOOL polish = _polish.state == NSControlStateValueOn;
     _polishEndpoint.enabled = polish;
     _polishModel.enabled = polish;
@@ -707,7 +798,7 @@ static void ShowNotice(NSTextField *label, NSString *message, NSColor *color)
 /// Clears the recognition key when the address it was entered for no longer names the same service, and says whether it did. A path is not part of a credential's origin — see MSIMEVoiceProviderCredentialAccount — so moving between two paths of one host keeps the key.
 - (BOOL)clearTokenForMovedEndpoint
 {
-    NSArray *providerIDs = MSIMEVoiceASRProviderIDs();
+    NSArray *providerIDs = _formProviderIDs ?: MSIMEVoiceASRProviderIDs();
     NSString *provider = providerIDs[MIN((NSUInteger)_provider.indexOfSelectedItem, providerIDs.count - 1)];
     const BOOL moved = ![MSIMEVoiceProviderCredentialAccount(@"asr", provider, _tokenEndpoint ?: @"")
         isEqual:MSIMEVoiceProviderCredentialAccount(@"asr", provider, _endpoint.stringValue)];
@@ -739,12 +830,18 @@ static void ShowNotice(NSTextField *label, NSString *message, NSColor *color)
         return;
     }
     MetasequoiaVoiceProviderSettings *value = [MetasequoiaVoiceProviderSettings new];
-    NSArray *providerIDs = MSIMEVoiceASRProviderIDs();
+    NSArray *providerIDs = _formProviderIDs ?: MSIMEVoiceASRProviderIDs();
     value.provider = providerIDs[MIN((NSUInteger)_provider.indexOfSelectedItem, providerIDs.count - 1)];
+    // 已选腾讯云时识别方式和识别参数是只读的：保存仍走同一入口，但 save: 只拥有润色与录音
+    // 设备字段，不写 ASR、腾讯凭据或钥匙串。这里不再提前 return，否则改润色或麦克风也存不下。
     value.endpoint = _endpoint.stringValue;
     value.model = _model.stringValue;
     value.token = _token.stringValue;
-    if (MSIMEVoiceASRProviderUsesService(value.provider))
+    if ([value.provider isEqualToString:@"tencent"])
+    {
+        // 腾讯的 ASR 槽位归独立窗口；这里保留载入的槽位，用户随后切到别的服务时不能把它丢掉。
+    }
+    else if (MSIMEVoiceASRProviderUsesService(value.provider))
     {
         _tokenDrafts[value.provider] = value.token ?: @"";
     }

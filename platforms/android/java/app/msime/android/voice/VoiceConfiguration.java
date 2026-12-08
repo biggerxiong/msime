@@ -59,9 +59,10 @@ public final class VoiceConfiguration {
         return new VoiceConfiguration(null, null, null, null, null, null);
     }
 
-    /** The provider this request will use, or null for the platform recogniser. */
+    /** 本次请求实际使用的服务；流式不再一律报豆包，腾讯云要保留自己的标识。没有配置时为 null。 */
     public String provider() {
-        return streaming != null ? DoubaoAsrPolicy.PROVIDER : providerName;
+        return providerName != null ? providerName
+            : streaming != null ? DoubaoAsrPolicy.PROVIDER : null;
     }
 
     public String providerName() {
@@ -101,6 +102,65 @@ public final class VoiceConfiguration {
     /** The installed model directory for on-device recognition, or null for every other engine. */
     public String localModel() {
         return localModel;
+    }
+
+    /**
+     * 本机明确选择的识别服务（只读 `voice_input.asr_provider`），用于区分「没有配置」与
+     * 「选了腾讯云但三项凭据不完整」；后者不能静默换系统识别。失败时为 null。
+     */
+    public static String selectedProvider(String directory) {
+        if (directory == null || directory.isEmpty()) return null;
+        try {
+            JSONObject root = new JSONObject(NativeClient.loadPreferences(directory));
+            if (!JsonPolicy.strictTrue(root.opt("ok"))) return null;
+            JSONObject value = JsonPolicy.objectValue(root);
+            JSONObject preferences = value == null ? null : value.optJSONObject("preferences");
+            JSONObject voice = preferences == null ? null : preferences.optJSONObject("voice_input");
+            return voice == null ? null : JsonPolicy.strictStringOrEmpty(voice.opt("asr_provider"));
+        } catch (JSONException | RuntimeException | LinkageError error) {
+            return null;
+        }
+    }
+
+    /**
+     * 本机腾讯云配置的固定问题文案；可用时为 null，不是腾讯云时也为 null。
+     *
+     * <p>只读偏好并调用共享纯校验，不生成腾讯云签名；读不到偏好时给保守文案而不是猜缺项。
+     */
+    public static String tencentConfigurationProblem(String directory) {
+        if (directory == null || directory.isEmpty()) return null;
+        try {
+            JSONObject root = new JSONObject(NativeClient.loadPreferences(directory));
+            if (!JsonPolicy.strictTrue(root.opt("ok"))) {
+                return TencentAsrCodec.CONFIGURATION_UNAVAILABLE;
+            }
+            JSONObject value = JsonPolicy.objectValue(root);
+            JSONObject preferences = value == null ? null : value.optJSONObject("preferences");
+            JSONObject voice = preferences == null ? null : preferences.optJSONObject("voice_input");
+            String provider = voice == null ? "" : JsonPolicy.strictStringOrEmpty(voice.opt("asr_provider"));
+            if (!TencentAsrCodec.isProvider(provider)) return null;
+            return TencentAsrCodec.configurationProblem(voice);
+        } catch (JSONException | RuntimeException | LinkageError error) {
+            return TencentAsrCodec.CONFIGURATION_UNAVAILABLE;
+        }
+    }
+
+    /**
+     * 只读共享的语音标点方式，不解析识别服务，也不为腾讯云生成新的签名地址。
+     * 识别结束、上屏前用它；识别开始时的完整配置仍走 {@link #read}。
+     */
+    public static String punctuationMode(String directory) {
+        if (directory == null || directory.isEmpty()) return VoicePunctuation.AUTO;
+        try {
+            JSONObject root = new JSONObject(NativeClient.loadPreferences(directory));
+            if (!JsonPolicy.strictTrue(root.opt("ok"))) return VoicePunctuation.AUTO;
+            JSONObject value = JsonPolicy.objectValue(root);
+            JSONObject preferences = value == null ? null : value.optJSONObject("preferences");
+            JSONObject voice = preferences == null ? null : preferences.optJSONObject("voice_input");
+            return VoicePunctuation.mode(voice == null ? null : voice.opt("punctuation_mode"));
+        } catch (JSONException | RuntimeException | LinkageError error) {
+            return VoicePunctuation.AUTO;
+        }
     }
 
     /** Read the shared resolution for this preferences directory; failures mean "not configured". */
@@ -153,9 +213,18 @@ public final class VoiceConfiguration {
         if (LocalAsrPolicy.usable(name, modelPath)) {
             return new VoiceConfiguration(name, null, null, null, null, polish, modelPath);
         }
+        if (TencentAsrCodec.usable(name, requestFormat, endpoint, headers)) {
+            // 腾讯云只接受共享层现签的官方地址和空请求头；DDC、热词和自定义接口都不参与。
+            return new VoiceConfiguration(name, null, null, null,
+                new VoiceRecognitionActivity.Streaming(requestFormat, endpoint, headers,
+                    JsonPolicy.strictTrue(provider.opt("enableItn")),
+                    JsonPolicy.strictTrue(provider.opt("enablePunctuation")),
+                    false, ""),
+                polish);
+        }
         if (DoubaoAsrPolicy.usable(name, endpoint, java.util.Arrays.asList(names(headers)))) {
             return new VoiceConfiguration(name, null, null, null,
-                new VoiceRecognitionActivity.Streaming(endpoint, headers,
+                new VoiceRecognitionActivity.Streaming(requestFormat, endpoint, headers,
                     JsonPolicy.strictTrue(provider.opt("enableItn")),
                     JsonPolicy.strictTrue(provider.opt("enablePunctuation")),
                     JsonPolicy.strictTrue(provider.opt("enableDdc")),

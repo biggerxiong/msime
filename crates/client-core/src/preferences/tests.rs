@@ -2022,6 +2022,8 @@ fn ai_assistant_without_a_provider_key_loads_with_the_default_provider() {
 fn every_reachable_voice_provider_validates_and_others_are_rejected_on_save() {
     // 阿里云百炼（#6017）走整句识别，id 是 `bailian`。
     assert!(ASR_PROVIDERS.contains(&"bailian"));
+    // 腾讯云混元流式识别（#6018）走 WebSocket，id 是 `tencent`。
+    assert!(ASR_PROVIDERS.contains(&"tencent"));
     for provider in ASR_PROVIDERS {
         let preferences = Preferences {
             voice_input: VoiceInputPreferences {
@@ -2071,6 +2073,139 @@ fn every_reachable_voice_provider_validates_and_others_are_rejected_on_save() {
         ..Preferences::default()
     };
     assert!(preferences.validate().is_err());
+}
+
+#[test]
+fn tencent_voice_credentials_follow_the_signing_rules() {
+    let configured = |app_id: &str, secret_id: &str| {
+        let mut preferences = Preferences::default();
+        preferences.voice_input.asr_provider = "tencent".into();
+        preferences.voice_input.tencent_app_id = app_id.into();
+        preferences.voice_input.tencent_secret_id = secret_id.into();
+        preferences
+    };
+    let app_id = "1259220000";
+    let secret_id = "AKIDsynthetic_Secret-Id";
+    assert!(configured(app_id, secret_id).validate().is_ok());
+    // 请求比较先 `trim`，偏好里的空白不算内容。
+    assert!(configured(" 1259220000 ", " AKIDsynthetic_Secret-Id ")
+        .validate()
+        .is_ok());
+    // 未填写时两项都为空，仍可保存其他识别服务的偏好。
+    assert!(configured("", "").validate().is_ok());
+    let long_app_id = "1".repeat(65);
+    let long_secret_id = "a".repeat(257);
+    for (app_id, secret_id) in [
+        ("AKID1259220000", secret_id),
+        ("12 59", secret_id),
+        ("12/59", secret_id),
+        ("１２５９", secret_id),
+        (long_app_id.as_str(), secret_id),
+        (app_id, "secret id"),
+        (app_id, "secret/id"),
+        (app_id, "secret\u{7}id"),
+        (app_id, long_secret_id.as_str()),
+    ] {
+        assert!(
+            matches!(
+                configured(app_id, secret_id).validate(),
+                Err(PreferencesError::InvalidVoiceInput)
+            ),
+            "{app_id} {secret_id} should be rejected"
+        );
+    }
+    // 空字段不写进文档，非空字段照常序列化，方便逐项保存。
+    let document = serde_json::to_value(Preferences::default()).unwrap();
+    assert!(document["voice_input"].get("tencent_app_id").is_none());
+    assert!(document["voice_input"].get("tencent_secret_id").is_none());
+    let document = serde_json::to_value(configured(app_id, secret_id)).unwrap();
+    assert_eq!(document["voice_input"]["tencent_app_id"], app_id);
+    assert_eq!(document["voice_input"]["tencent_secret_id"], secret_id);
+
+    // 选中腾讯时 SecretKey 与模型也按共享语法校验；空值仍允许逐项保存。
+    let with_tencent_fields = |token: &str, model: &str| {
+        let mut preferences = configured(app_id, secret_id);
+        preferences.voice_input.asr_token = token.into();
+        preferences.voice_input.asr_model = model.into();
+        preferences
+    };
+    assert!(with_tencent_fields("", "").validate().is_ok());
+    assert!(with_tencent_fields("syntheticSecretKey", "16k_zh")
+        .validate()
+        .is_ok());
+    for token in ["***", "密钥", "key\nvalue"] {
+        assert!(
+            matches!(
+                with_tencent_fields(token, "").validate(),
+                Err(PreferencesError::InvalidVoiceInput)
+            ),
+            "{token:?} should be rejected"
+        );
+    }
+    let long_model = "x".repeat(129);
+    for model in ["bad model", "模型", "bad/model", long_model.as_str()] {
+        assert!(
+            matches!(
+                with_tencent_fields("syntheticSecretKey", model).validate(),
+                Err(PreferencesError::InvalidVoiceInput)
+            ),
+            "{model:?} should be rejected"
+        );
+    }
+    let mut slot = with_tencent_fields("", "16k_zh");
+    slot.voice_input
+        .asr_tokens
+        .insert("tencent".into(), "***".into());
+    assert!(matches!(
+        slot.validate(),
+        Err(PreferencesError::InvalidVoiceInput)
+    ));
+}
+
+#[test]
+fn tencent_fields_only_gate_saves_while_tencent_is_selected() {
+    // 别的宿主留下的旧值、或用户切走服务后没清掉的腾讯字段，不能让整份偏好读写失败：
+    // 读和写都要能继续，只有切回腾讯保存时才按规则拒绝。
+    let mut preferences = Preferences::default();
+    preferences.voice_input.asr_provider = "openai".into();
+    preferences.voice_input.tencent_app_id = "AKID1259220000".into();
+    preferences.voice_input.tencent_secret_id = "secret/id".into();
+    preferences.voice_input.asr_model = "bad model".into();
+    assert!(
+        preferences.validate().is_ok(),
+        "unselected Tencent leftovers must not invalidate the document"
+    );
+    // 真正的读路径经 decode_document → validate；只做 serde 反序列化测不到整份偏好读不出来的
+    // 症状。写一份带坏腾讯值的文档再 load，必须仍然读得出来。
+    let directory = tempfile::tempdir().unwrap();
+    let store = PreferencesStore::new(directory.path());
+    let document = serde_json::json!({
+        "format_version": 1,
+        "revision": 3,
+        "preferences": serde_json::to_value(&preferences).unwrap(),
+    });
+    fs::write(store.path(), serde_json::to_vec(&document).unwrap()).unwrap();
+    let loaded = store
+        .load()
+        .expect("stale Tencent values must not make the document unreadable");
+    assert_eq!(
+        loaded.preferences.voice_input.tencent_app_id,
+        "AKID1259220000"
+    );
+    assert_eq!(loaded.revision, 3);
+    // 别的服务选中时，读出来的文档照常可以保存。
+    let saved = store.save(loaded.revision, loaded.preferences.clone());
+    assert!(
+        saved.is_ok(),
+        "unselected Tencent leftovers must not block saving"
+    );
+    // 切回腾讯后同一份字段会被拦住，设置页的逐项预检会指出是哪一项。
+    let mut tencent = loaded.preferences;
+    tencent.voice_input.asr_provider = "tencent".into();
+    assert!(matches!(
+        tencent.validate(),
+        Err(PreferencesError::InvalidVoiceInput)
+    ));
 }
 
 #[test]

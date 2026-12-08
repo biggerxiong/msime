@@ -5,6 +5,26 @@ import type { ProviderDefaults } from "../core/provider-preset";
 
 export type { ProviderDefaults } from "../core/provider-preset";
 
+export const TENCENT_ASR_PROVIDER_ID = "tencent";
+export const TENCENT_ASR_PROVIDER_LABEL = "腾讯云 · 混元";
+
+/** 当前识别服务是否为腾讯云混元。 */
+export function isTencentAsrProvider(provider: string | undefined): boolean {
+  return provider === TENCENT_ASR_PROVIDER_ID;
+}
+
+/** 腾讯云语音只在原生入口配置：共享页按当前宿主指出该去哪里改，不给凭据输入框。 */
+export function tencentAsrPlatformHint(platform: {
+  macos?: boolean;
+  harmony?: boolean;
+  linux?: boolean;
+}): string {
+  if (platform.macos) return "腾讯云语音在输入法菜单的「腾讯云语音识别…」中配置";
+  if (platform.harmony) return "腾讯云语音在设置顶部的「腾讯云语音」中配置";
+  if (platform.linux) return "腾讯云语音由私有 voice-provider.json 中的语音服务配置";
+  return "腾讯云语音在原生语音设置中配置";
+}
+
 // 公开数组保留历史顺序；新增服务随后追加，显示选择器仍遵循 Rust 目录顺序。
 const serviceProviderOrder = [
   "openai",
@@ -17,6 +37,9 @@ const serviceProviderOrder = [
 ];
 export const ASR_SERVICE_PROVIDER_IDS: readonly string[] = voiceProviderCatalog.asr
   .map(({ id }) => id)
+  // 腾讯云使用 AppID、SecretID、SecretKey 三项凭据，共享 React 不提供输入框或通用测试入口，
+  // 因此即使目录里出现它，也不进入按 API Token 请求的服务列表。
+  .filter((id) => id !== TENCENT_ASR_PROVIDER_ID)
   .sort((left, right) => {
     const rank = (id: string) => {
       const index = serviceProviderOrder.indexOf(id);
@@ -61,6 +84,8 @@ export function asrProviderUpdate(
   },
 ) {
   const defaults = ASR_PROVIDER_DEFAULTS[provider];
+  const leavingTencent =
+    isTencentAsrProvider(current.asr_provider) && provider !== TENCENT_ASR_PROVIDER_ID;
   const swapped = swapTokenSlot(
     current.asr_provider ?? "",
     provider,
@@ -82,6 +107,13 @@ export function asrProviderUpdate(
   if (provider === "system" || provider === "local") {
     update.asr_token = "";
     delete update.asr_tokens[provider];
+  }
+  // 与 Rust `provider_update` 的 leaving_tencent 一致：腾讯只认自己的固定地址和模型，
+  // 离开时直接写目标服务的默认值；目标不需要地址（本地、系统、自定义或未知）就清空。
+  if (leavingTencent) {
+    update.asr_endpoint = defaults?.endpoint ?? "";
+    update.asr_model = defaults?.model ?? "";
+    return update;
   }
   if (!defaults) return update;
   const fields = fillProviderDefaults(

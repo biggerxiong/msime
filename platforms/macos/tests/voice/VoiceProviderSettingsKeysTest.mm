@@ -1,6 +1,8 @@
 #import "../../src/voice/VoiceProviderSettings.h"
 #import "../../src/voice/VoiceProviderSettingsKeys.h"
 #import "../../src/voice/VoiceSettingsEntry.h"
+#import "../../src/settings/PreferenceSnapshotMerge.h"
+#import "../settings/TestPreferenceSuite.h"
 
 #import <objc/runtime.h>
 
@@ -27,6 +29,12 @@
 @end
 @implementation VoiceSettingsEntryMissingPresentationFixture
 + (id)sharedController { return [NSObject new]; }
+@end
+
+// 生产入口只替换默认值域并关闭钥匙串；保存、校验、通知和共享快照截取仍是同一份实现。
+@interface MetasequoiaVoiceProviderSettings (TestSeam)
++ (instancetype)loadSettingsWithDefaults:(NSUserDefaults *)defaults useKeychain:(BOOL)useKeychain;
+- (BOOL)saveWithDefaults:(NSUserDefaults *)defaults useKeychain:(BOOL)useKeychain error:(NSError **)error;
 @end
 
 // Every text field the window edits has to reach the default the input method reads. The window used to
@@ -269,6 +277,211 @@ static void TestEveryRuntimeProviderIsEditable()
     assert(!MSIMEVoiceASRProviderUsesService(@"local"));
 }
 
+// 已选腾讯云时回退页只保存润色和录音设备。ASR 地址、模型、token 槽位和两个腾讯 ID 必须
+// 原样留在本机与共享快照里，独立腾讯窗口随后写入的值不能被这里的整组旧快照覆盖。
+static void TestReadOnlyTencentSaveLeavesASRAndStillAllowsSwitching()
+{
+    NSString *suite = [@"app.msime.test.voice.tencent." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    NSDictionary *oldTokens = @{@"tencent":@"synthetic-tencent-key", @"openai":@"synthetic-openai-key"};
+    NSDictionary *oldPolishTokens = @{@"deepseek":@"synthetic-old-polish-key"};
+    NSDictionary *old = @{
+        @"MSIMEClientVoiceASRProvider":@"tencent",
+        @"MSIMEClientVoiceASREndpoint":@"wss://asr.cloud.tencent.com/asr/v2",
+        @"MSIMEClientVoiceASRModel":@"Hy-ASR-3.0-preview",
+        @"MSIMEClientVoiceASRModelPath":@"/Users/fixture/voice-model",
+        @"MSIMEClientVoiceASRToken":@"synthetic-tencent-key",
+        @"MSIMEClientVoiceASRTokens":oldTokens,
+        @"MSIMEClientVoiceTencentAppID":@"1259220000",
+        @"MSIMEClientVoiceTencentSecretID":@"AKIDsyntheticSecretId",
+        @"MSIMEClientVoicePolish":@NO,
+        @"MSIMEClientVoicePolishEndpoint":@"https://api.deepseek.com/chat/completions",
+        @"MSIMEClientVoicePolishModel":@"deepseek-v4-flash",
+        @"MSIMEClientVoicePolishToken":@"synthetic-old-polish-key",
+        @"MSIMEClientVoicePolishTokens":oldPolishTokens,
+        @"MSIMEClientVoicePolishPromptID":@"cleanup",
+        @"MSIMEClientVoicePolishPromptCustom1":@"old prompt",
+        @"MSIMEClientVoiceCaptureBackend":@"macos",
+        @"MSIMEClientVoiceCaptureDevice":@"fixture-old-device",
+        @"voiceInput":@{
+            @"provider":@"tencent",
+            @"endpoint":@"wss://asr.cloud.tencent.com/asr/v2",
+            @"model":@"Hy-ASR-3.0-preview",
+            @"modelPath":@"/Users/fixture/voice-model",
+            @"polishEnabled":@NO,
+            @"polishEndpoint":@"https://api.deepseek.com/chat/completions",
+            @"polishModel":@"deepseek-v4-flash",
+            @"captureDevice":@"fixture-old-device"
+        }
+    };
+    for (NSString *key in old) [defaults setObject:old[key] forKey:key];
+
+    MetasequoiaVoiceProviderSettings *settings =
+        [MetasequoiaVoiceProviderSettings loadSettingsWithDefaults:defaults useKeychain:NO];
+    assert([settings.provider isEqual:@"tencent"]);
+    assert(settings.token.length == 0 && "腾讯只读保存不读 ASR 钥匙串");
+    // 旧表单里即使留着无效识别值也不能挡住润色和设备保存。
+    settings.endpoint = @"wss://stale.invalid/asr";
+    settings.model = @"stale-model";
+    settings.token = @"stale-token";
+    settings.modelPath = @"/stale/path";
+    assert([settings validate:nil]);
+    settings.polishEnabled = YES;
+    settings.polishEndpoint = @"https://polish.example/v1/chat/completions";
+    settings.polishModel = @"fixture-polish";
+    settings.polishToken = @"synthetic-new-polish-key";
+    settings.polishPromptID = @"custom_1";
+    settings.polishPromptCustom1 = @"new prompt";
+    settings.captureDevice = @"fixture-new-device";
+
+    __block NSDictionary *lastUserInfo = nil;
+    id observer = [NSNotificationCenter.defaultCenter addObserverForName:
+        MSIMEVoiceProviderSettingsDidChangeNotification object:nil queue:nil
+        usingBlock:^(NSNotification *note) { lastUserInfo = note.userInfo; }];
+    NSError *error = nil;
+    assert([settings saveWithDefaults:defaults useKeychain:NO error:&error]);
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
+
+    // ASR 与腾讯凭据一个字节都不动。
+    assert([[defaults stringForKey:@"MSIMEClientVoiceASRProvider"] isEqual:@"tencent"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoiceASREndpoint"]
+        isEqual:@"wss://asr.cloud.tencent.com/asr/v2"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoiceASRModel"] isEqual:@"Hy-ASR-3.0-preview"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoiceASRModelPath"] isEqual:@"/Users/fixture/voice-model"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoiceASRToken"] isEqual:@"synthetic-tencent-key"]);
+    assert([[defaults objectForKey:@"MSIMEClientVoiceASRTokens"] isEqual:oldTokens]);
+    assert([[defaults stringForKey:@"MSIMEClientVoiceTencentAppID"] isEqual:@"1259220000"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoiceTencentSecretID"] isEqual:@"AKIDsyntheticSecretId"]);
+
+    // 润色与设备走本机默认值，且通知只声明这些字段。
+    assert([defaults boolForKey:@"MSIMEClientVoicePolish"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoicePolishEndpoint"]
+        isEqual:@"https://polish.example/v1/chat/completions"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoicePolishModel"] isEqual:@"fixture-polish"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoicePolishToken"] isEqual:@"synthetic-new-polish-key"]);
+    assert([[defaults objectForKey:@"MSIMEClientVoicePolishTokens"][@"deepseek"]
+        isEqual:@"synthetic-new-polish-key"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoicePolishPromptID"] isEqual:@"custom_1"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoicePolishPromptCustom1"] isEqual:@"new prompt"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoiceCaptureDevice"] isEqual:@"fixture-new-device"]);
+    NSArray *owned = lastUserInfo[MSIMEVoiceProviderSettingsChangedFieldsKey];
+    assert([owned isEqual:MSIMEVoiceReadOnlyTencentPreferenceFields()]);
+
+    // 私有旧字典里的识别字段也保持原样，只更新润色与设备。
+    NSDictionary *voiceInput = [defaults dictionaryForKey:@"voiceInput"];
+    assert([voiceInput[@"provider"] isEqual:@"tencent"]);
+    assert([voiceInput[@"endpoint"] isEqual:@"wss://asr.cloud.tencent.com/asr/v2"]);
+    assert([voiceInput[@"model"] isEqual:@"Hy-ASR-3.0-preview"]);
+    assert([voiceInput[@"modelPath"] isEqual:@"/Users/fixture/voice-model"]);
+    assert([voiceInput[@"polishEndpoint"] isEqual:@"https://polish.example/v1/chat/completions"]);
+    assert([voiceInput[@"captureDevice"] isEqual:@"fixture-new-device"]);
+
+    // 局部快照不含任何 ASR/腾讯字段；合并到已有共享文档后旧 ASR 仍在。
+    NSDictionary *partial = MSIMEVoicePreferencesFromDefaultsForFields(defaults, owned);
+    for (NSString *field in @[@"asr_provider", @"asr_endpoint", @"asr_model", @"asr_model_path",
+                              @"asr_token", @"asr_tokens", @"tencent_app_id", @"tencent_secret_id"])
+        assert(partial[field] == nil);
+    NSDictionary *baseline = @{@"voice_input" : @{
+        @"asr_provider" : @"tencent",
+        @"asr_endpoint" : @"wss://asr.cloud.tencent.com/asr/v2",
+        @"asr_model" : @"Hy-ASR-3.0-preview",
+        @"asr_model_path" : @"/Users/fixture/voice-model",
+        @"asr_token" : @"synthetic-tencent-key",
+        @"asr_tokens" : oldTokens,
+        @"tencent_app_id" : @"1259220000",
+        @"tencent_secret_id" : @"AKIDsyntheticSecretId",
+        @"polish_endpoint" : @"https://old.example/polish",
+        @"capture_device" : @"fixture-old-device"
+    }};
+    NSDictionary *merged = MSIMEMergePreferenceSnapshot(baseline, @{@"voice_input" : partial});
+    assert(merged);
+    NSDictionary *mergedVoice = merged[@"voice_input"];
+    assert([mergedVoice[@"asr_endpoint"] isEqual:baseline[@"voice_input"][@"asr_endpoint"]]);
+    assert([mergedVoice[@"asr_model"] isEqual:baseline[@"voice_input"][@"asr_model"]]);
+    assert([mergedVoice[@"asr_token"] isEqual:@"synthetic-tencent-key"]);
+    assert([mergedVoice[@"asr_tokens"] isEqual:oldTokens]);
+    assert([mergedVoice[@"tencent_app_id"] isEqual:@"1259220000"]);
+    assert([mergedVoice[@"tencent_secret_id"] isEqual:@"AKIDsyntheticSecretId"]);
+    assert([mergedVoice[@"polish_endpoint"] isEqual:@"https://polish.example/v1/chat/completions"]);
+    assert([mergedVoice[@"capture_device"] isEqual:@"fixture-new-device"]);
+
+    // 用户主动切走仍保存自己的地址、模型和 token，不碰两个腾讯 ID。
+    MetasequoiaVoiceProviderSettings *switched =
+        [MetasequoiaVoiceProviderSettings loadSettingsWithDefaults:defaults useKeychain:NO];
+    switched.provider = @"openai";
+    switched.endpoint = @"https://api.openai.com/v1/audio/transcriptions";
+    switched.model = @"whisper-1";
+    switched.token = @"synthetic-openai-new-key";
+    switched.modelPath = @"";
+    lastUserInfo = nil;
+    id switchedObserver = [NSNotificationCenter.defaultCenter addObserverForName:
+        MSIMEVoiceProviderSettingsDidChangeNotification object:nil queue:nil
+        usingBlock:^(NSNotification *note) { lastUserInfo = note.userInfo; }];
+    assert([switched saveWithDefaults:defaults useKeychain:NO error:&error]);
+    [NSNotificationCenter.defaultCenter removeObserver:switchedObserver];
+    assert([[defaults stringForKey:@"MSIMEClientVoiceASRProvider"] isEqual:@"openai"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoiceASREndpoint"]
+        isEqual:@"https://api.openai.com/v1/audio/transcriptions"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoiceASRModel"] isEqual:@"whisper-1"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoiceASRToken"] isEqual:@"synthetic-openai-new-key"]);
+    NSDictionary *switchedTokens = [defaults objectForKey:@"MSIMEClientVoiceASRTokens"];
+    assert([switchedTokens[@"openai"] isEqual:@"synthetic-openai-new-key"]);
+    assert([switchedTokens[@"tencent"] isEqual:@"synthetic-tencent-key"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoiceTencentAppID"] isEqual:@"1259220000"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoiceTencentSecretID"] isEqual:@"AKIDsyntheticSecretId"]);
+    assert(lastUserInfo == nil && "切走是完整语音保存，不标只读字段");
+
+    MSIMERemoveTestPreferenceSuite(defaults, suite);
+}
+
+static void TestSwitchAwayKeepsTheTencentSlotSavedWhileTheFormWasOpen()
+{
+    NSString *suite = [@"app.msime.test.voice.staleSlots." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    NSDictionary *oldTokens = @{@"openai":@"synthetic-openai-key", @"tencent":@"synthetic-old-tencent-key"};
+    NSDictionary *stored = @{
+        @"MSIMEClientVoiceASRProvider":@"openai",
+        @"MSIMEClientVoiceASREndpoint":@"https://api.openai.com/v1/audio/transcriptions",
+        @"MSIMEClientVoiceASRModel":@"whisper-1",
+        @"MSIMEClientVoiceASRToken":@"synthetic-openai-key",
+        @"MSIMEClientVoiceASRTokens":oldTokens,
+        @"voiceInput":@{
+            @"provider":@"openai",
+            @"endpoint":@"https://api.openai.com/v1/audio/transcriptions",
+            @"model":@"whisper-1"
+        }
+    };
+    for (NSString *key in stored) [defaults setObject:stored[key] forKey:key];
+
+    MetasequoiaVoiceProviderSettings *settings =
+        [MetasequoiaVoiceProviderSettings loadSettingsWithDefaults:defaults useKeychain:NO];
+    assert([settings.tokenSlots[@"tencent"] isEqual:@"synthetic-old-tencent-key"] &&
+           "回退页打开时手里是旧快照");
+
+    // 回退页开着时，腾讯窗口在同一个域里保存了新的 SecretKey（TencentVoiceSettingsWindow 的写入）。
+    NSMutableDictionary *fresh = [oldTokens mutableCopy];
+    fresh[@"tencent"] = @"synthetic-new-tencent-key";
+    [defaults setObject:fresh forKey:@"MSIMEClientVoiceASRTokens"];
+
+    // 用户在回退页切到另一个服务并保存。
+    settings.provider = @"groq";
+    settings.endpoint = MSIMEVoiceASRProviderDefaultEndpoint(@"groq");
+    settings.model = MSIMEVoiceASRProviderDefaultModel(@"groq");
+    settings.token = @"synthetic-groq-key";
+    settings.modelPath = @"";
+    NSError *error = nil;
+    assert([settings saveWithDefaults:defaults useKeychain:NO error:&error]);
+
+    NSDictionary *saved = [defaults objectForKey:@"MSIMEClientVoiceASRTokens"];
+    assert([saved[@"tencent"] isEqual:@"synthetic-new-tencent-key"] &&
+           "回退页的旧快照不能盖掉腾讯窗口刚保存的 SecretKey");
+    assert([saved[@"openai"] isEqual:@"synthetic-openai-key"]);
+    assert([saved[@"groq"] isEqual:@"synthetic-groq-key"]);
+    assert([[defaults stringForKey:@"MSIMEClientVoiceASRToken"] isEqual:@"synthetic-groq-key"]);
+
+    MSIMERemoveTestPreferenceSuite(defaults, suite);
+}
+
 static void TestNativeSettingsEntryUsesTheProviderWindowContract()
 {
     VoiceSettingsEntryFixture *fixture = VoiceSettingsEntryFixture.sharedController;
@@ -290,6 +503,8 @@ int main()
         TestUnsetPolishServiceFallsBackToTheSharedDefault();
         TestForeignCaptureBackendReadsAsAutomaticAndPickingClaimsIt();
         TestEveryRuntimeProviderIsEditable();
+        TestReadOnlyTencentSaveLeavesASRAndStillAllowsSwitching();
+        TestSwitchAwayKeepsTheTencentSlotSavedWhileTheFormWasOpen();
         TestNativeSettingsEntryUsesTheProviderWindowContract();
     }
     std::puts("macOS voice provider settings keys passed.");

@@ -1,6 +1,7 @@
 import { TouchShuangpinPanel } from './TouchShuangpinPanel';
 import { CustomShuangpinPanel } from './CustomShuangpinPanel';
 import { DictionaryCollectionsPanel } from './DictionaryCollectionsPanel';
+import { TencentVoicePanel } from './TencentVoicePanel';
 import { KeyboardLetterWidthsPanel } from './KeyboardLetterWidthsPanel';
 import { NineKeyFlickPanel } from './NineKeyFlickPanel';
 import { StatisticsAuthentication } from '../keyboard/settings/StatisticsAuthentication';
@@ -672,6 +673,7 @@ struct Settings {
   // 隐私政策的授权弹窗。`privacyGranted` 是当前版本是否已同意，从「隐私」页重新打开时弹窗据此多显示一句撤回的说明。
   @State privacyGranted: boolean = false;
   @State private showDictionaryGroups: boolean = false;
+  @State private showTencentVoice: boolean = false;
   @State private showKeyboardLetterWidths: boolean = false;
   @State private keyboardLetterWidthsRefresh: number = 0;
   @State private showShuangpin: boolean = false;
@@ -679,6 +681,12 @@ struct Settings {
   @State private showCustomShuangpin: boolean = false;
   @State private customRefresh: number = 0;
   @State private customBackRequest: number = 0;
+  @State private tencentBackRequest: number = 0;
+  /**
+   * 腾讯面板打开期间被拦下的页面跳转：面板关闭（用户放弃未保存的修改或本来没有改动）后补上。
+   * 后到的链接覆盖先到的；用户选「继续编辑」时保留，等真正离开面板时再补发一次。
+   */
+  private pendingLink: SettingsLinkRequest | null = null;
   @State private showNineKeyFlick: boolean = false;
   @State private flickRefresh: number = 0;
   // 这一次弹窗是否必须做出选择：首次启动和隐私政策更新后的弹窗不能用返回手势关掉，从「隐私」页重新打开的可以。
@@ -758,6 +766,14 @@ struct Settings {
     EntryAbility.onOpenPage = (link: SettingsLinkRequest): void => {
       if (this.showShuangpin) this.closeShuangpin();
       if (this.showNineKeyFlick) this.closeNineKeyFlick();
+      if (this.showTencentVoice) {
+        // 腾讯面板里可能还有没保存的三项凭据：不直接关掉，交给面板自己的「放弃未保存的修改？」确认，
+        // 与系统返回键走同一条路。这次跳转先记下，用户离开面板时（确认放弃或本来就没有改动）再补上，
+        // 否则这一次页面跳转会永久丢失。
+        this.pendingLink = link;
+        this.tencentBackRequest++;
+        return;
+      }
       this.bridge.openPage(link);
     };
   }
@@ -802,8 +818,22 @@ struct Settings {
     this.bridge.refreshPreferencesIfChanged(true);
   }
 
+  private closeTencentVoice(): void {
+    this.showTencentVoice = false;
+    this.bridge.refreshPreferencesIfChanged(true);
+    // 面板打开期间被拦下的页面跳转在这里补上，用户离开面板后仍然去到原本要去的设置页。
+    const link: SettingsLinkRequest | null = this.pendingLink;
+    this.pendingLink = null;
+    if (link !== null) this.bridge.openPage(link);
+  }
+
   /** 系统返回先退出原生面板，再走已有页面历史；无处可退时交给系统。 */
   onBackPress(): boolean {
+    if (this.showTencentVoice) {
+      // 与面板自己的「返回」一样先问未保存的修改；系统返回不直接关面板。
+      this.tencentBackRequest++;
+      return true;
+    }
     if (this.showKeyboardLetterWidths) {
       this.closeKeyboardLetterWidths();
       return true;
@@ -989,6 +1019,7 @@ struct Settings {
         Button('自定义双拼').onClick((): void => { this.showCustomShuangpin = true; })
         Button('九键四向滑动').onClick((): void => { this.showNineKeyFlick = true; })
         if (this.privacyGranted) {
+          Button('腾讯云语音').onClick((): void => { this.showTencentVoice = true; })
           Button('词库分组').onClick((): void => { this.showDictionaryGroups = true; })
         }
       }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -1043,7 +1074,7 @@ struct Settings {
     }
     .width('100%')
     .height('100%')
-    .visibility(this.showDictionaryGroups || this.showKeyboardLetterWidths || this.showNineKeyFlick || this.showShuangpin || this.showCustomShuangpin ? Visibility.None : Visibility.Visible)
+    .visibility(this.showDictionaryGroups || this.showTencentVoice || this.showKeyboardLetterWidths || this.showNineKeyFlick || this.showShuangpin || this.showCustomShuangpin ? Visibility.None : Visibility.Visible)
     if (this.showShuangpin) {
       TouchShuangpinPanel({
         bridge: {
@@ -1091,6 +1122,24 @@ struct Settings {
         request: (action: string): Promise<string> => this.bridge.dictionaryCollections(action),
         changed: (): void => this.bridge.publishShared(),
         back: (): void => { this.showDictionaryGroups = false; }
+      })
+    }
+    if (this.showTencentVoice) {
+      TencentVoicePanel({
+        bridge: {
+          loadPreferences: (): string => this.bridge.loadPreferences(),
+          savePreferences: (revision: number, document: string): string => this.bridge.savePreferences(revision, document),
+          test: (request: string): Promise<string> => this.bridge.testApiCredentialOnWorker(request),
+          sign: (request: string): string => this.bridge.tencentAsrWebsocketUrl(request),
+          providerUpdate: (request: string): string => this.bridge.voiceProviderUpdate(request),
+          providerCatalog: (): string => this.bridge.voiceProviderCatalog()
+        },
+        publishShared: (): void => {
+          this.bridge.publishShared();
+          this.bridge.refreshPreferencesIfChanged(true);
+        },
+        backRequest: this.tencentBackRequest,
+        back: (): void => this.closeTencentVoice()
       })
     }
     }.width('100%').height('100%')
@@ -2488,6 +2537,23 @@ class SettingsBridge {
       KeyboardLog.error(`preference repair reply unreadable: ${describeError(error)}`);
     }
     return PreferencesErrorCode.rewrite(reply);
+  }
+
+  /** 腾讯云的三项凭据只交给原生面板，不注册到 WebView，也不出现在页面桥接的方法清单里。 */
+  testApiCredentialOnWorker(request: string): Promise<string> {
+    return client.testApiCredential(request);
+  }
+
+  tencentAsrWebsocketUrl(request: string): string {
+    return client.tencentAsrWebsocketUrl(request);
+  }
+
+  voiceProviderUpdate(request: string): string {
+    return client.voiceProviderUpdate(request);
+  }
+
+  voiceProviderCatalog(): string {
+    return client.voiceProviderCatalog();
   }
 
   savePreferences(expectedRevision: number, document: string): string {

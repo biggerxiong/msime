@@ -1,6 +1,8 @@
 #import "../../src/voice/DoubaoVoiceRequest.h"
+#import "../../src/voice/TencentVoiceProtocol.h"
 #include <cassert>
 #include <limits>
+#include <string>
 #include <vector>
 
 static void Until(BOOL (^done)(void), NSTimeInterval timeout = 5) {
@@ -25,6 +27,185 @@ int main(int argc, const char *argv[]) {
                 @"doubao_enable_itn":@NO, @"doubao_enable_punc":@NO, @"doubao_enable_ddc":@YES,
                 @"doubao_boosting_table_id":@"fixture-table"};
         };
+        // 腾讯分支：共享签名只生成官方地址，不依赖旧 asr_endpoint 或豆包字段。
+        {
+            msime::voice::TencentASRProtocol protocol;
+            NSString *reason = nil;
+            assert(protocol.begin(@"1259220000", @"AKIDsyntheticSecretId", @"syntheticSecretKey",
+                                  @"", YES, YES, &reason));
+            assert(protocol.url().rfind("wss://asr.cloud.tencent.com/asr/v2/1259220000?", 0) == 0);
+            assert(protocol.url().find("signature=") != std::string::npos);
+            assert(protocol.url().find("syntheticSecretKey") == std::string::npos);
+            assert(!protocol.begin(@"", @"AKIDsyntheticSecretId", @"syntheticSecretKey",
+                                   @"", YES, YES, &reason) && reason.length);
+            msime::voice::TencentASRMessage decoded;
+            reason = nil;
+            assert(!protocol.decode(@"{invalid", &decoded, &reason) && reason.length);
+        }
+        // 握手、按句拼接、稳态覆盖、错误码与坏消息的离线契约。
+        {
+            msime::voice::TencentASRProtocol protocol;
+            NSString *reason = nil;
+            msime::voice::TencentASRMessage decoded;
+            assert(protocol.decode(@"{ \"code\": 0, \"message\": \"success\" }", &decoded, &reason));
+            assert(decoded.handshake && !decoded.last && !decoded.has_error_code && decoded.text.empty());
+            assert(protocol.decode(@"{ \"code\": 0, \"result\": { \"index\": 0, \"slice_type\": 1, \"voice_text_str\": \"synthetic partial\" } }",
+                                   &decoded, &reason));
+            assert(!decoded.handshake && !decoded.last && decoded.text == "synthetic partial");
+            assert(decoded.segments.size() == 1 && !decoded.segments[0].stable);
+            assert(protocol.decode(@"{ \"code\": 0, \"result\": { \"index\": 0, \"slice_type\": 2, \"voice_text_str\": \"synthetic final\" } }",
+                                   &decoded, &reason));
+            assert(decoded.text == "synthetic final" && decoded.segments.size() == 1 &&
+                   decoded.segments[0].stable);
+            // 稳态句不再被迟到的中间结果覆盖。
+            assert(protocol.decode(@"{ \"code\": 0, \"result\": { \"index\": 0, \"slice_type\": 1, \"voice_text_str\": \"synthetic late\" } }",
+                                   &decoded, &reason));
+            assert(decoded.text == "synthetic final" && decoded.segments.size() == 1);
+            assert(protocol.decode(@"{ \"code\": 0, \"final\": 1, \"result\": { \"index\": 1, \"slice_type\": 2, \"voice_text_str\": \" tail\" } }",
+                                   &decoded, &reason));
+            assert(decoded.last && decoded.text == "synthetic final tail" && decoded.segments.size() == 2);
+            assert(protocol.decode(@"{ \"code\": 4002, \"message\": \"synthetic diagnostic\" }",
+                                   &decoded, &reason));
+            assert(decoded.has_error_code && decoded.error_code == 4002 && decoded.text.empty() &&
+                   decoded.segments.empty());
+            NSString *serviceError = msime::voice::MSIMETencentServiceErrorText(4002);
+            assert([serviceError containsString:@"4002"] &&
+                   [serviceError rangeOfString:@"synthetic"].location == NSNotFound);
+            reason = nil;
+            assert(!protocol.decode(@"{ \"code\": 0, \"result\": { \"index\": 0, \"slice_type\": 3, \"voice_text_str\": \"x\" } }",
+                                    &decoded, &reason) && reason.length);
+        }
+        {
+            NSDictionary *tencentOptions = @{
+                @"asr_provider" : @"tencent",
+                @"tencent_app_id" : @"1259220000",
+                @"tencent_secret_id" : @"AKIDsyntheticSecretId",
+                @"asr_token" : @"syntheticSecretKey",
+                @"asr_model" : @"",
+                // 旧服务的地址和豆包热词不参与腾讯请求。
+                @"asr_endpoint" : @"wss://fixture.invalid/stale",
+                @"asr_app_key" : @42,
+                @"doubao_enable_ddc" : @YES,
+                @"doubao_boosting_table_id" : @"stale-table",
+                @"doubao_enable_itn" : @NO,
+                @"doubao_enable_punc" : @NO,
+            };
+            MSIMEDoubaoVoiceRequest *tencent = [[MSIMEDoubaoVoiceRequest alloc] initWithOptions:tencentOptions error:nil];
+            assert(tencent && !tencent.recordingLimitReached);
+            [tencent cancel];
+            NSMutableDictionary *uppercase = [tencentOptions mutableCopy];
+            uppercase[@"asr_provider"] = @"Tencent";
+            MSIMEDoubaoVoiceRequest *caseInsensitive = [[MSIMEDoubaoVoiceRequest alloc] initWithOptions:uppercase error:nil];
+            assert(caseInsensitive);
+            [caseInsensitive cancel];
+            for (NSDictionary *replacement in @[
+                @{@"tencent_app_id" : @""},
+                @{@"tencent_app_id" : @"12ab"},
+                @{@"tencent_app_id" : @42},
+                @{@"tencent_secret_id" : @""},
+                @{@"tencent_secret_id" : @"bad id"},
+                @{@"asr_token" : @""},
+                @{@"asr_token" : @"密钥"},
+                @{@"asr_token" : @"controlled\n"},
+                @{@"doubao_enable_itn" : @1},
+            ]) {
+                NSMutableDictionary *invalid = [tencentOptions mutableCopy];
+                for (NSString *key in replacement) invalid[key] = replacement[key];
+                NSError *error = nil;
+                assert(![[MSIMEDoubaoVoiceRequest alloc] initWithOptions:invalid error:&error] && error);
+            }
+        }
+#ifdef MSIME_TENCENT_VOICE_TESTING
+        // 腾讯走真实 URLSession 的本机回环：先等业务握手，再发 6400 字节裸 PCM、38 字节偶数
+        // 末包和文本 end，最后才接受 final。这里只替换已经通过官方主机校验的签名地址。
+        NSDictionary *(^tencentOptions)(void) = ^NSDictionary *{
+            return @{@"asr_provider" : @"tencent", @"tencent_app_id" : @"1259220000",
+                @"tencent_secret_id" : @"AKIDsyntheticSecretId",
+                @"asr_token" : @"syntheticSecretKey", @"asr_model" : @"",
+                @"doubao_enable_itn" : @NO, @"doubao_enable_punc" : @NO};
+        };
+        {
+            MSIMESetTencentVoiceTestEndpoint(
+                [NSURL URLWithString:[base stringByAppendingString:@"/tencent"]]);
+            // final 会在 end 的发送完成回调之前到达；延迟这个回调，钉住“先等发送确认再提交”。
+            MSIMESetTencentVoiceTestEndSendDelay(0.5);
+            MSIMEDoubaoVoiceRequest *stream =
+                [[MSIMEDoubaoVoiceRequest alloc] initWithOptions:tencentOptions() error:nil];
+            assert(stream);
+            __block NSMutableArray<NSString *> *partials = [NSMutableArray array];
+            __block NSString *finalText = nil;
+            __block NSError *finalError = nil;
+            __block BOOL finished = NO;
+            assert([stream startWithResult:^(NSString *text, BOOL final, NSError *error) {
+                assert(NSThread.isMainThread);
+                if (final) {
+                    finished = YES;
+                    finalText = text;
+                    finalError = error;
+                } else {
+                    assert(!error && text.length);
+                    [partials addObject:text];
+                }
+            } error:nil]);
+            assert([stream appendPCM:PCM(3200) error:nil]); // 发到线上是 6400 字节裸 PCM。
+            assert([stream appendPCM:PCM(19) error:nil]);   // 38 字节偶数末包。
+            assert([stream finishWithError:nil]);
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+            assert(!finished && "final 不能在 end 的发送确认前提交");
+            Until(^BOOL { return finished; });
+            assert([finalText isEqual:@"synthetic final"] && !finalError);
+            assert([partials isEqual:@[@"synthetic partial"]]);
+            MSIMESetTencentVoiceTestEndSendDelay(0);
+        }
+        // 握手前提前 final、把结果帧当握手、end 后不回 final、end 后立刻断开都必须失败，
+        // 不能把此前的 partial 当最终文字提交。
+        for (NSString *path in @[ @"/tencent-premature-final", @"/tencent-premature-handshake",
+                                  @"/tencent-timeout", @"/tencent-end-close" ]) {
+            MSIMESetTencentVoiceTestEndpoint(
+                [NSURL URLWithString:[base stringByAppendingString:path]]);
+            MSIMEDoubaoVoiceRequest *request =
+                [[MSIMEDoubaoVoiceRequest alloc] initWithOptions:tencentOptions() error:nil];
+            assert(request);
+            __block BOOL failed = NO;
+            __block NSString *failedText = nil;
+            assert([request startWithResult:^(NSString *text, BOOL final, NSError *error) {
+                if (!final) {
+                    assert(!error && text.length);
+                    return;
+                }
+                assert(error && !text);
+                failed = YES;
+                failedText = text;
+            } error:nil]);
+            if (![path isEqual:@"/tencent-premature-handshake"]) {
+                assert([request appendPCM:PCM(3200) error:nil]);
+                assert([request appendPCM:PCM(19) error:nil]);
+                assert([request finishWithError:nil]);
+            }
+            Until(^BOOL { return failed; });
+            assert(failedText == nil);
+        }
+        // 取消后不再交付 final 或 partial。
+        MSIMESetTencentVoiceTestEndpoint(
+            [NSURL URLWithString:[base stringByAppendingString:@"/tencent-cancel"]]);
+        MSIMEDoubaoVoiceRequest *cancelledTencent =
+            [[MSIMEDoubaoVoiceRequest alloc] initWithOptions:tencentOptions() error:nil];
+        assert(cancelledTencent);
+        __block BOOL tencentPartial = NO;
+        __block NSUInteger tencentCalls = 0;
+        assert([cancelledTencent startWithResult:^(NSString *text, BOOL final, NSError *error) {
+            assert(!final && !error && text.length);
+            tencentPartial = YES;
+            ++tencentCalls;
+        } error:nil]);
+        assert([cancelledTencent appendPCM:PCM(3200) error:nil]);
+        Until(^BOOL { return tencentPartial; });
+        [cancelledTencent cancel];
+        [cancelledTencent cancel];
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+        assert(tencentCalls == 1);
+        MSIMESetTencentVoiceTestEndpoint(nil);
+#endif
         for (NSDictionary *invalid in @[
             @{@"asr_endpoint":@"ws://example.invalid/asr", @"asr_token":@"fixture-token"},
             @{@"asr_endpoint":@"https://example.invalid/asr", @"asr_token":@"fixture-token"},

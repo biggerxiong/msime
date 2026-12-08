@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { VoiceInputPreferences } from "../index";
-import { isAsrServiceProvider } from "../voice/voice-providers";
+import { isAsrServiceProvider, isTencentAsrProvider } from "../voice/voice-providers";
 import {
   asrServiceCredentialTestConfig,
   asrServiceCredentialTestDisabled,
@@ -29,7 +29,8 @@ export function VoiceAsrServiceTestSection({
   credentialTestControl,
 }: VoiceAsrServiceTestSectionProps) {
   const provider = voiceInput.asr_provider ?? "";
-  if (!available || !isAsrServiceProvider(provider)) return null;
+  // 腾讯云只走原生入口，不能落进按 HTTP 地址或豆包鉴权发起探测的通用测试。
+  if (!available || isTencentAsrProvider(provider) || !isAsrServiceProvider(provider)) return null;
 
   return (
     <SettingsGroupBlock>

@@ -334,6 +334,8 @@ struct FcitxVoiceMailbox {
   uint8_t level = 0;
   bool level_seen = false;
   bool final_ready = false;
+  // 本次录音启动时的快照；录音中改偏好不能把腾讯的中间结果变成最终结果。
+  bool requires_final = false;
 };
 
 extern "C" bool fcitxVoiceCancelled(void *context) noexcept {
@@ -3548,10 +3550,12 @@ public:
       if (session_ && ic_.hasFocus() && !restricted() && !privateInput() && result.is_object()) {
         auto text = result.value("text", std::string{});
         std::string latestPartial;
+        bool requiresFinal = false;
         if (mailbox) {
           std::lock_guard lock(mailbox->mutex);
           if (text.empty() && mailbox->final_ready) text = mailbox->final;
           latestPartial = mailbox->partial;
+          requiresFinal = mailbox->requires_final;
         }
         if (voice_preedit_.empty() && voice_transcript_.empty() && !latestPartial.empty()) {
           latestPartial = msime_voice_bound_result(std::move(latestPartial));
@@ -3561,7 +3565,7 @@ public:
           (inlinePreedit ? voice_preedit_ : voice_transcript_) = std::move(latestPartial);
         }
         text = msime_voice_result_or_transcript(
-            std::move(text), voice_transcript_, voice_preedit_);
+            std::move(text), voice_transcript_, voice_preedit_, !requiresFinal);
         // 语音标点在退回中间转写之后处理，只剩标点、处理后为空时提示没有识别到文字，而不是把带标点的中间转写上屏。
         const bool recognisedBeforePunctuation = !text.empty();
         text = msime::linux_host::voice_punctuated(std::move(text), voice_punctuation_mode_);
@@ -3575,7 +3579,7 @@ public:
         if (!text.empty()) { commitText(text, msime::linux_host::TypingSource::Voice); return true; }
         const auto providerError = result.find("provider_error");
         showVoiceFailure(!recognisedBeforePunctuation && providerError != result.end() && providerError->is_string()
-                             ? msime_voice_provider_failure_notice(providerError->get<std::string>())
+                             ? msime_voice_provider_failure_notice(providerError->get<std::string>(), requiresFinal)
                              : "未识别到文字，请重新录音");
         return false;
       }
@@ -3639,6 +3643,9 @@ public:
     const auto host_options = msime::linux_host::voice_wants_hotwords(options) ? voice_host_options_ : Json();
     voice_generation_ = generation;
     voice_mailbox_ = std::make_shared<FcitxVoiceMailbox>();
+    // 本次录音的 provider 在启动时取快照，录音中改偏好从下一次录音生效。
+    voice_mailbox_->requires_final = msime_voice_requires_final_result(
+        options.value("asr_provider", std::string{"local"}));
     voice_preedit_.clear();
     voice_transcript_.clear();
     voice_partial_seen_ = false;

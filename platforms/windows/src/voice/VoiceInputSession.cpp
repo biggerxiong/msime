@@ -16,6 +16,7 @@
 #include "SystemAudioMuter.h"
 #include "../../tsf/IPC/PassthroughStatistics.h"
 #include "../../../../shared/voice/VoiceProviders.h"
+#include "../../../../shared/voice/TencentAsrProtocol.h"
 #include "VoiceCommitPolicy.h"
 #include "VoiceSessionPolicy.h"
 #include "msime_client.h"
@@ -43,6 +44,11 @@ constexpr auto kSystemBeepMuteDelay = std::chrono::milliseconds(1000);
 
 bool is_local_asr_provider(std::string_view provider) {
   return normalize_voice_provider(provider) == "local";
+}
+
+// 腾讯云混元流式识别：地址固定、每次开始现取签名，不能按存着的接口地址判断。
+bool is_tencent_asr_provider(std::string_view provider) {
+  return normalize_voice_provider(provider) == "tencent";
 }
 
 // 「Windows 系统识别」：SAPI 进程内听写，对应 macOS 的「macOS 系统识别」。
@@ -558,6 +564,7 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
   if (review)
     config.language = std::string(language);
   const bool doubao = is_doubao_asr_provider(config.asr_provider);
+  const bool tencent = is_tencent_asr_provider(config.asr_provider);
   // An endpoint whose transport disagrees with the provider is configuration
   // left behind by an earlier choice, so fall back to this provider's own
   // default rather than posting its token to the previous provider's host.
@@ -575,8 +582,8 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
   // 系统识别总是边录边识别，中间结果和本地模型一样走内联预编辑或浮层。
   const bool system = is_system_asr_provider(config.asr_provider);
   const bool stream_inline = voice_inline_allowed(
-      review, config.stream_inline_preedit, doubao || local_stream || system,
-      config.commit_mode);
+      review, config.stream_inline_preedit,
+      doubao || tencent || local_stream || system, config.commit_mode);
   // Without a focused input context there is nothing to dictate into, and MSIME-Windows says nothing either.
   const auto lease = lease_provider_();
   if (!lease || !lease->epoch || !lease->token)
@@ -589,7 +596,8 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
   };
   const auto verdict = voice_start_verdict(
       {config.enabled, doubao, config.token, endpoint, model, config.resource_id,
-       local, config.asr_model_path, system});
+       local, config.asr_model_path, system, tencent, config.tencent_app_id,
+       config.tencent_secret_id});
   if (verdict.check == VoiceStartCheck::Disabled)
     return false;
   if (verdict.check == VoiceStartCheck::Rejected)
@@ -601,6 +609,16 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
   // 这台主机打不开的设备 id（带控制字符或超长）就是所选麦克风不可用。别的平台写下的后端在读配置时已经连同设备一起当作系统默认设备（voice_capture_selection），不会走到这里。
   if (!config.capture.supported())
     return refuse(voice_failure_notice(VoiceFailure::Capture, voice_microphone_device_message));
+  // 每次开始识别都向共享层现取五分钟签名；地址不写回偏好，失败时不开始录音，也不退到别的服务。
+  std::string tencent_url;
+  if (tencent) {
+    msime::voice::TencentAsrProtocol protocol;
+    if (!protocol.begin(config.tencent_app_id, config.tencent_secret_id,
+                        config.token, model, config.enable_itn,
+                        config.enable_punc))
+      return refuse(voice_failure_notice(VoiceFailure::Provider, protocol.error()));
+    tencent_url = protocol.url();
+  }
   bool expected = false;
   if (!starting_.compare_exchange_strong(expected, true))
     return false;
@@ -660,11 +678,14 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
     if (local_stream_ == stream)
       local_stream_.reset();
   };
-  if (doubao) {
-    auto client = std::make_shared<DoubaoAsrClient>(
-        endpoint, config.doubao_auth_mode, config.app_key, config.token,
-        config.resource_id, config.enable_itn, config.enable_punc,
-        config.enable_ddc, config.boosting_table_id, show_partial);
+  if (doubao || tencent) {
+    auto client = tencent
+                      ? std::make_shared<DoubaoAsrClient>(std::move(tencent_url), show_partial)
+                      : std::make_shared<DoubaoAsrClient>(
+                            endpoint, config.doubao_auth_mode, config.app_key,
+                            config.token, config.resource_id, config.enable_itn,
+                            config.enable_punc, config.enable_ddc,
+                            config.boosting_table_id, show_partial);
     {
       std::lock_guard lock(doubao_mutex_);
       doubao_ = client;
@@ -675,13 +696,16 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
         doubao_.reset();
       lease_.reset();
       starting_.store(false);
-      return refuse(voice_failure_notice(VoiceFailure::Provider, voice_doubao_start_message));
+      return refuse(voice_failure_notice(
+          VoiceFailure::Provider,
+          tencent ? voice_tencent_start_message : voice_doubao_start_message));
     }
   }
   // 阿里云百炼（chat_audio）一次能上传的录音短得多（约 218 秒），录到它就结束并提交，和 macOS 一样，不让录满后整段被拒。
   const std::size_t batch_limit = batch_capture_sample_limit_for(config.asr_provider);
-  const bool started = capture_->start([this, review, batch_limit](const float *samples,
-                                                                   std::size_t frames) {
+  const std::size_t tencent_limit = msime::voice::tencent_asr_maximum_samples;
+  const bool started = capture_->start([this, review, batch_limit, tencent, tencent_limit](
+                                           const float *samples, std::size_t frames) {
     if (!samples || (!recording_.load() && !starting_.load()))
       return;
     double sum = 0.0;
@@ -703,6 +727,25 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
     if (!client) {
       std::lock_guard stream_lock(local_stream_mutex_);
       local_feed = local_stream_;
+    }
+    // 腾讯云单次会话最多 300 秒。最后一个回调只交剩下的预算，超出的部分不送；
+    // capture_full_ 让控制线程按既有路径 stop()，不在采集线程同步网络或直接停录音。
+    if (client && tencent) {
+      std::size_t keep = 0;
+      bool full = false;
+      {
+        // 与 stop()/cancel() 的重置和统计读取同一把锁；网络推送留在锁外。
+        std::lock_guard lock(samples_mutex_);
+        const auto capture = voice_batch_capture(captured_frames_, frames, tencent_limit);
+        keep = capture.keep;
+        full = capture.full;
+        captured_frames_ += keep;
+      }
+      if (keep)
+        client->PushFloatSamples(samples, keep);
+      if (full)
+        capture_full_.store(true);
+      return;
     }
     // Streaming bypasses the batch buffer. Its own bounded queue reports an
     // overflow to maintain(), which cancels the recording instead of silently
@@ -1324,6 +1367,31 @@ void VoiceInputSession::maintain() {
     follow_default_system_audio_output();
   if (!recording_.load())
     return;
+  // 腾讯云在录音中就会报告握手、鉴权或连接错误；走和其他识别失败相同的取消与浮层提示，
+  // 不继续录到 300 秒上限。豆包和本机识别器仍按各自原有路径处理。
+  bool tencent_recording = false;
+  {
+    std::lock_guard lock(config_mutex_);
+    tencent_recording = active_config_ && is_tencent_asr_provider(active_config_->asr_provider);
+  }
+  if (tencent_recording) {
+    std::shared_ptr<DoubaoAsrClient> client;
+    {
+      std::lock_guard lock(doubao_mutex_);
+      client = doubao_;
+    }
+    if (client) {
+      const auto error = client->LastError();
+      if (!error.empty()) {
+        const bool native = !review_;
+        cancel_session(true);
+        if (native)
+          report_failure(voice_failure_notice(VoiceFailure::Provider, error),
+                         session_.load());
+        return;
+      }
+    }
+  }
   // 开始提示音退回系统声音时推迟的静音，到点后在录音中补上。start、stop、cancel 和这里都在控制线程上，读和清零之间不会被别处改动。
   const auto mute_at = pending_mute_at_.load();
   if (mute_at != 0 && std::chrono::steady_clock::now().time_since_epoch().count() >= mute_at) {

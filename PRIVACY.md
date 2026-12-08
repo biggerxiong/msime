@@ -69,12 +69,14 @@ macOS 26 及以上在没有选择任何服务时（候选翻译开启，小牛�
 
 ### 语音输入（默认凭据为空）
 
-`voice_input.enabled` 默认 `true`，但这只表示功能可用，录音要你主动触发。默认识别服务是豆包（`wss://openspeech.bytedance.com/...`），**`asr_token` 默认为空字符串**，不填就无法使用。可选的识别服务还有 SiliconFlow、OpenAI、Groq、EveryAPI、Mistral Voxtral、阿里云百炼（`bailian`，默认 `https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions`，模型 `qwen3-asr-flash`，录音以 Base64 放进 Chat Completions 请求），以及两种不出设备的选项：
+`voice_input.enabled` 默认 `true`，但这只表示功能可用，录音要你主动触发。现出厂默认识别服务是本地模型（`local`），**云端识别的凭据默认为空字符串**，不填就无法使用；已有配置里的 `asr_provider` 原样沿用，不替你改。可选的识别服务有豆包（`wss://openspeech.bytedance.com/...`，`asr_token`）、SiliconFlow、OpenAI、Groq、EveryAPI、Mistral Voxtral、阿里云百炼（`bailian`，默认 `https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions`，模型 `qwen3-asr-flash`，录音以 Base64 放进 Chat Completions 请求）、腾讯云混元（`tencent`，仅手动选用，默认 `wss://asr.cloud.tencent.com/asr/v2`，模型 `Hy-ASR-3.0-preview`，需要 AppID、SecretID、SecretKey），以及两种设备侧识别选项：
 
 - `local`：设备上的识别模型，`asr_model_path` 是一个绝对路径，指向设置页下载的 sherpa-onnx 模型目录（包含 `msime-model.json`）。不需要 Token，也没有端点。
 - `system`：调用操作系统自带的识别（macOS / iOS / HarmonyOS），数据流向由操作系统决定。macOS 与 iOS 26 起使用 SpeechAnalyzer（设备端）；更早的系统在识别器支持时设置 `requiresOnDeviceRecognition`，不支持时由系统决定是否上传。
 
 选择云端服务时，发送的是录制的音频。代码在 `crates/client-providers/src/credential/asr.rs`，服务选择逻辑在 `crates/client-core/src/preferences.rs`。iOS 上选了说完整段上传的云端服务（豆包以外）且没开识别后润色时，键盘扩展自己录音，把录音直接发给这个服务，不经过 App，也不经过水杉服务器；服务地址、模型和密钥由 App 共享给键盘，密钥放在以 App Group 为访问组的钥匙串里，与键盘里的 AI 辅助相同。
+
+腾讯云混元只在你手动选择 `tencent` 并填齐三项凭据后用于录音。连接地址固定为官方 `wss://asr.cloud.tencent.com/asr/v2/<AppID>`，路径带 AppID，查询串带 SecretID、本次会话参数和短时签名；SecretKey 只在本机参与签名，不随请求发出。录音期间按约 200 ms 一帧发送 16 kHz 单声道 16 位 PCM，说完后发文字帧 `{"type":"end"}`，所以开始录音后音频就会持续发出；取消只能停止后续发送，已经发出的音频不能撤回。不上传用户词库、前文或其他输入内容，也不带豆包热词。macOS、Windows、iOS、Android、HarmonyOS 设置里的「测试连接」只在你主动点击时发送一段合成静音并立即结束，不打开麦克风；即使还没保存腾讯云选择，也可以先做这次静音探测（Linux 没有这个设置入口，私有配置里的条目由语音服务自己的日志确认）。AppID、SecretID 与 SecretKey 只保存在本机，不进入设置文件导出、诊断快照或账号同步。腾讯云只改变识别通道，语音润色仍按下一节的开关和 Token 规则，默认不变。签名和分句代码在 `crates/client-providers/src/voice/tencent_asr.rs`，凭据测试在 `crates/client-providers/src/credential/tencent_asr.rs`。
 
 **本地模型**全程在设备上运行：录音、识别结果和热词都不离开设备，识别期间不发出任何网络请求。macOS 与 Linux 的输入法进程不自己加载模型，而是拉起本机的 `msime-voice-local` 辅助进程，经标准输入输出交换音频和文本（协议见 `shared/voice/README.md`），不经过网络套接字；Windows 在本机的 `msime-client-server` 进程内识别，Android、iOS 与 HarmonyOS 在应用进程内识别。热词取自你的个人词库（只取用户自己添加的拼音词条），在本机交给识别器，或在识别后于本机做近音替换（`crates/client-providers/src/voice/hotwords.rs`）。
 

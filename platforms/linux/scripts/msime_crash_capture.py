@@ -15,7 +15,8 @@ _source_names = frozenset((
     "msime-linux-online-provider", "msime-linux-voice-provider", "msime-linux-clipboard-monitor",
     "msime-linux-setup", "msime-linux-provider-session",
     "msime_provider_runtime.py", "msime_voice_doubao.py", "msime_voice_local.py",
-    "msime_voice_polish_prompts.py", "msime_voice_provider_catalog.py", "host_api.py",
+    "msime_voice_polish_prompts.py", "msime_voice_provider_catalog.py", "msime_voice_tencent.py",
+    "host_api.py",
 ))
 
 

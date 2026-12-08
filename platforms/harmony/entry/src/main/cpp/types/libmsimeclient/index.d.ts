@@ -369,6 +369,35 @@ export const voiceHotwordCorrect: (request: string) => string;
 export const voiceNormalizeNumbers: (request: string) => string;
 /** `{text, mode}` -> `{text}`：按共享语音标点偏好处理最终识别结果。 */
 export const voicePunctuation: (request: string) => string;
+/**
+ * 共享语音服务目录，纯函数、无文件或网络访问：`{asr:[{id,title,endpoint,model,models,documentation}],polish:[...],doubao_stream_endpoints:[...]}`。
+ * 原生设置面板只读腾讯预设；返回不含任何用户凭据。
+ */
+export const voiceProviderCatalog: () => string;
+/**
+ * 切换语音服务的共享补丁，输入 `{service:"voice.asr"|"voice.polish",provider,current:{provider?,endpoint?,model?,token?,tokens?},field_policy?}`，
+ * 返回 `{provider,token,tokens,endpoint?,model?}`。请求和返回含凭据，禁止记录；不读写偏好、不联网。
+ */
+export const voiceProviderUpdate: (request: string) => string;
+/**
+ * 腾讯云混元流式识别每次开始时的签名地址，纯计算、不联网。请求 `{app_id,secret_id,secret_key,model,enable_itn,enable_punc}`，
+ * 应答 `{ok,value:{url}}`；URL 固定为 `wss://asr.cloud.tencent.com/asr/v2/<appid>` 带查询签名，五分钟有效。
+ * 请求、URL 和转写都属于敏感数据，不得记录、缓存或落盘；每次会话重新调用。
+ */
+export const tencentAsrWebsocketUrl: (request: string) => string;
+/**
+ * 解码一帧腾讯云流式识别消息：`{segments,message}` 中的 `segments` 是上一条结果里的 `{text,stable}` 数组，
+ * 应答 `{ok,value:{handshake,last,error_code,segments,text}}`。按句拼接、稳态覆盖与错误码都在共享 Rust；
+ * 错误码只按数字映射，不返回远端正文。原始回包与转写不得记录、缓存或落盘。
+ */
+export const tencentAsrDecodeMessage: (request: string) => string;
+/**
+ * 设置页的服务凭据测试，在工作线程上执行：`{service,config}` 交给共享 `msime_client_test_api_credential`，
+ * resolve 的是共享 C ABI 的标准信封 `{ok,value:{ok,message}}`（请求本身失败时 `{ok:false,error}`）；
+ * 凭据结论在内层 `value.ok` / `value.message`，只读外层会把失败当成成功。`voice.asr` 的腾讯配置为
+ * `{provider:"tencent",app_id,secret_id,token,model,enable_itn,enable_punc}`；请求含凭据，不得记录。
+ */
+export const testApiCredential: (request: string) => Promise<string>;
 export const voiceLocalModels: (request: string) => string;
 /** Downloads and installs one catalog model on a native worker thread; `progress` receives each `{id,stage,downloaded,total}` document on the JS thread. */
 export const voiceLocalModelInstall: (

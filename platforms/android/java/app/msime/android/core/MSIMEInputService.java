@@ -8346,6 +8346,15 @@ public final class MSIMEInputService extends InputMethodService {
         // keyboard's voice button used to launch the platform recogniser unconditionally, so a
         // user who had configured a provider got it from the settings panel and not from here.
         VoiceConfiguration configured = VoiceConfiguration.read(preferencesDirectory, requestId);
+        // 明确选了腾讯云而共享层没有可用配置时先说明固定问题，不能把话交给系统识别或别的服务。
+        if (configured.provider() == null
+                && TencentAsrCodec.isProvider(VoiceConfiguration.selectedProvider(preferencesDirectory))) {
+            String problem = VoiceConfiguration.tencentConfigurationProblem(preferencesDirectory);
+            // 纯校验通过却拿不到流式配置时是可用性问题，不声称缺三项。
+            showVoiceSetup(problem == null
+                ? TencentAsrCodec.CONFIGURATION_UNAVAILABLE : problem);
+            return;
+        }
         if (configured.provider() == null && !VoiceRecognitionActivity.available(this)) {
             // 只有没配置服务商时才走到这里。原来只在读音行写一行小字，大多数不带系统识别服务的国产手机上，长按空格看起来就是没反应；现在打开引导面板，一键去设置里下载本地模型或选服务商。
             showVoiceSetup("这台手机没有系统语音识别服务。下载本地离线模型后就能用，录音不离开本机；也可以选择在线识别服务。");
@@ -8522,7 +8531,8 @@ public final class MSIMEInputService extends InputMethodService {
     }
 
     /** 语音输入还不能用（关着，或者没有任何识别服务）时，在键区上打开引导：说明原因，按钮直达设置的「语音输入」页，本地模型的下载、按流量计费网络的确认和语音运行库都在那一页处理，键盘里不另做一套。 */
-    private void showVoiceSetup(String reason) {
+    /** 键盘内的识别入口也要能说明服务配置缺项，因此不只给本类使用。 */
+    void showVoiceSetup(String reason) {
         if (voiceResultScroll == null) {
             notice(reason);
             return;
@@ -8588,10 +8598,19 @@ public final class MSIMEInputService extends InputMethodService {
         Button recognize = button(voiceResultPanel, "开始语音识别",
             this::startVoiceRecognition);
         recognize.setLayoutParams(LayoutPolicy.matchWidthWrapParams());
-        VoiceConfiguration configured = VoiceConfiguration.read(preferencesDirectory, "ime-preview");
+        // 腾讯云的签名地址只在开始识别时现取；这里只为按钮是否可用判断配置是否齐全。
+        JSONObject sharedPreferences = preferencesSnapshot == null ? null
+            : preferencesSnapshot.optJSONObject("preferences");
+        JSONObject voicePreferences = sharedPreferences == null ? null
+            : sharedPreferences.optJSONObject("voice_input");
+        String selectedProvider = InputViewValuePolicy.textOr(voicePreferences, "asr_provider", "");
+        VoiceConfiguration configured = TencentAsrCodec.isProvider(selectedProvider) ? null
+            : VoiceConfiguration.read(preferencesDirectory, "ime-preview");
+        boolean providerConfigured = configured != null ? configured.provider() != null
+            : TencentAsrCodec.configured(voicePreferences);
         boolean platformRecognizerAvailable = VoiceRecognitionActivity.available(this);
         ViewPolicy.setEnabled(recognize, voiceInputEnabled
-            && (platformRecognizerAvailable || configured.provider() != null));
+            && (platformRecognizerAvailable || providerConfigured));
         imeStyler.applySkin();
     }
 

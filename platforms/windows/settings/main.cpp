@@ -16022,6 +16022,54 @@ private:
     schedule_save();
   }
 
+  // 收集 `asr_tokens` / `polish_tokens` 里的全部字符串和非字符串项；筛选、排序和跳过非字符串由 VoiceSettings.h 的纯策略完成。
+  std::vector<vs::AsrTokenSlotEntry> voice_token_slots(std::wstring_view prefix) const {
+    std::vector<vs::AsrTokenSlotEntry> slots;
+    const auto values = document_.Value(L"voice_input." + std::wstring(prefix) + L"_tokens");
+    if (!values || values.ValueType() != JsonValueType::Object)
+      return slots;
+    for (auto const &entry : values.GetObject()) {
+      vs::AsrTokenSlotEntry slot;
+      slot.key = entry.Key().c_str();
+      const auto value = entry.Value();
+      slot.string_value = value.ValueType() == JsonValueType::String;
+      if (slot.string_value)
+        slot.value = value.GetString().c_str();
+      slots.push_back(std::move(slot));
+    }
+    return slots;
+  }
+
+  // 语音页显示、状态和「测试配置」使用的令牌：与 Server 的 provider_token 一样按原始键顺序看当前服务的分槽，跳过非字符串，再看平坦值。
+  std::wstring current_voice_token(std::wstring_view prefix, std::wstring const &provider) const {
+    const auto flat = document_.String(L"voice_input." + std::wstring(prefix) + L"_token", L"");
+    return vs::effective_asr_token(provider, flat, voice_token_slots(prefix));
+  }
+
+  // 编辑令牌：同时写平坦值和当前服务的规范分槽，清掉全部大小写别名；空值两处都清。
+  // 只写平坦值会留下换服务时写进分槽的旧令牌，Server 读槽位、测试读平坦值，结果测试通过而录音鉴权失败。
+  void write_voice_token(std::wstring_view prefix, std::wstring const &provider,
+                         std::wstring const &value) {
+    const std::wstring flat_key = L"voice_input." + std::wstring(prefix) + L"_token";
+    const std::wstring slots_key = L"voice_input." + std::wstring(prefix) + L"_tokens";
+    const auto edit = vs::asr_token_edit(provider, value, voice_token_slots(prefix));
+    bool changed = false;
+    if (document_.String(flat_key, L"") != edit.flat) {
+      document_.SetString(flat_key, edit.flat);
+      changed = true;
+    }
+    for (auto const &key : edit.remove_slots) {
+      document_.RemoveEntry(slots_key, key);
+      changed = true;
+    }
+    if (edit.write_slot && !provider.empty()) {
+      document_.SetEntry(slots_key, provider, edit.flat);
+      changed = true;
+    }
+    if (changed)
+      schedule_save();
+  }
+
   // 编辑接口地址/模型时同步进当前服务商的槽位（共享设置页 ai-provider-update.ts 的 slotUpdate）：与目录默认相同的值删键回默认。
   void write_ai_slot(std::wstring_view map, std::wstring const &value, bool endpoint_slot) {
     const auto provider = document_.String(L"ai_assistant.provider", L"deepseek");
@@ -25318,6 +25366,7 @@ private:
   void build_voice_input_tab(StackPanel const &page, std::wstring const &provider,
                              bool system_voice, bool local_voice, bool service_voice,
                              bool doubao, std::wstring const &auth_mode) {
+    const bool tencent = vs::is_tencent_asr(provider);
     // 页首一组（VoiceInputIntroSection）：本地识别和 Windows 系统识别各是一段说明，其余服务是打开语音面板的一行，面板仍由 MSIME.exe 显示。
     if (local_voice || indexing_) {
       auto intro = add_group(page, L"本地识别");
@@ -25353,9 +25402,13 @@ private:
     // 「服务配置 ›」紧跟识别服务（共享页的 serviceRow）。Windows 总有「文本润色」一组，所以选系统识别时也画这一行，只是没有状态。
     const auto status = vs::service_status(
         provider, service_voice, local_voice, document_.String(L"voice_input.asr_model_path", L""),
-        document_.String(L"voice_input.asr_token", L""),
-        document_.Entry(L"voice_input.asr_tokens", provider, L""),
-        document_.String(L"voice_input.asr_app_key", L""), auth_mode);
+        current_voice_token(L"asr", provider),
+        vs::is_tencent_asr(provider)
+            ? std::wstring()
+            : document_.Entry(L"voice_input.asr_tokens", provider, L""),
+        document_.String(L"voice_input.asr_app_key", L""), auth_mode,
+        document_.String(L"voice_input.tencent_app_id", L""),
+        document_.String(L"voice_input.tencent_secret_id", L""));
     auto service_row = link_row(recognition, L"服务配置", L"", false,
                                 [this] { open_voice_service(true); }, std::wstring(status));
     A11y::SetAutomationId(service_row, L"voice-service");
@@ -25364,12 +25417,14 @@ private:
         focus_target_ = service_row;
       voice_service_focus_.clear();
     }
-    if (!doubao || indexing_)
+    if ((!doubao && !tencent) || indexing_)
       add_row(recognition, 0xE8C1, L"识别语言",
               system_voice ? L"选择明确的语言代码，例如 zh-CN、en-US；可用语言由系统决定" : L"",
               language_input(document_.String(L"voice_input.language", L""), system_voice));
-    if (doubao || indexing_)
-      bool_row(recognition, 0xE8D2, L"自动添加标点", L"只对豆包生效；其他识别服务的标点用「语音标点」处理",
+    if (doubao || tencent || indexing_)
+      bool_row(recognition, 0xE8D2, tencent ? L"保留句末句号" : L"自动添加标点",
+               tencent ? L"关闭后，腾讯云会尝试过滤句末句号；其他标点由服务返回"
+                       : L"只对豆包生效；其他识别服务的标点用「语音标点」处理",
                L"voice_input.doubao_enable_punc", true);
     bool_row(recognition, 0xE8D2, L"边说边显示", L"识别服务支持时显示实时识别片段",
              L"voice_input.stream_inline_preedit", true);
@@ -25439,8 +25494,10 @@ private:
                                   current,
                                   vs::doubao_auth_mode(
                                       document_.String(L"voice_input.doubao_auth_mode", L"")),
-                                  document_.String(L"voice_input.asr_token", L""),
-                                  document_.String(L"voice_input.asr_app_key", L""));
+                                  current_voice_token(L"asr", current),
+                                  document_.String(L"voice_input.asr_app_key", L""),
+                                  document_.String(L"voice_input.tencent_app_id", L""),
+                                  document_.String(L"voice_input.tencent_secret_id", L""));
                             });
       }
     }
@@ -25655,6 +25712,25 @@ private:
     return input;
   }
 
+  // 语音页的令牌输入框：显示 Server 实际会用的值，编辑时把平坦值和当前服务的分槽一起收敛。
+  FrameworkElement voice_token_input(std::wstring_view prefix, std::wstring const &provider,
+                                     std::wstring const &label) {
+    return credential_input(
+        label, current_voice_token(prefix, provider), true, L"", true,
+        [this, prefix = std::wstring(prefix), provider](std::wstring const &value) {
+          // 旧控件的迟到回调可能在已经选了别家之后才到，只在 provider 仍是当前服务时写令牌。
+          if (document_.String(L"voice_input." + prefix + L"_provider", L"") != provider)
+            return true;
+          // 腾讯的 SecretKey 参与 HMAC 签名，共享层保存整份偏好时会拒绝非法值；这里先就地拦住，
+          // 否则一次非法粘贴会让保存失败、页面重读回滚，把刚填的密钥丢掉。
+          if (vs::is_tencent_asr(provider) && !vs::tencent_secret_key_saveable(value))
+            return false;
+          write_voice_token(prefix, provider, value);
+          sync_voice();
+          return true;
+        });
+  }
+
   // 识别语言（共享页带 datalist 的 TextInputRow，最多 64 个字符）：可以直接输入，也可以从建议里选。刚点进去时列出全部建议，打字后只列名字或代码里含有输入内容的；选中一项填入它的代码。每输入一个字就写进设置，停下后保存。
   FrameworkElement language_input(std::wstring const &value, bool system_voice) {
     AutoSuggestBox input;
@@ -25736,11 +25812,14 @@ private:
   }
 
   // 模型（共享页的 ModelPickerRows）：一个下拉列出已知的模型（服务商预置的和获取到的，重复的只列一次），末项「自定义…」；选了它，或当前模型不在列表里，下面多一行「自定义模型」输入框。没有已知模型时只有输入框。选「自定义…」不改模型，只重画出输入框；这件事按模型的键记在 custom_model_lists_ 里，连同当时的列表，列表换了（换服务商、获取到新列表）就不再算数。输入框显示着时就算选了「自定义…」，在里面打出列表里有的名字也不收起，与共享页一样。`field` 按给定的无障碍名称造出输入框。
+  // `blank_selection` 非空时，这一行是腾讯云：已保存的模型留空就按这个名字显示（目录没有名字时用
+  // Hy-ASR-3.0-preview），只改下拉的当前项，不写偏好。其他服务不传，空模型仍停在「自定义…」。
   void add_model_picker(StackPanel const &group, std::wstring const &title,
                         std::wstring const &subtitle, std::wstring const &label,
                         std::wstring const &model_key, std::vector<std::wstring> const &candidates,
                         std::function<void(std::wstring const &)> choose,
-                        std::function<FrameworkElement(std::wstring const &)> const &field) {
+                        std::function<FrameworkElement(std::wstring const &)> const &field,
+                        std::wstring const &blank_selection = {}) {
     std::vector<std::wstring> models;
     for (auto const &entry : candidates)
       if (!entry.empty() && std::find(models.begin(), models.end(), entry) == models.end())
@@ -25752,16 +25831,19 @@ private:
     std::wstring list_key;
     for (auto const &entry : models)
       list_key += entry + L"\n";
-    const auto model = document_.String(model_key, L"");
+    const auto stored = document_.String(model_key, L"");
+    const auto shown = vs::tencent_model_display(
+        stored, blank_selection.empty() ? std::wstring_view{} : std::wstring_view{L"tencent"},
+        blank_selection);
     const auto requested = custom_model_lists_.find(model_key);
     const bool custom =
         (requested != custom_model_lists_.end() && requested->second == list_key) ||
-        std::find(models.begin(), models.end(), model) == models.end();
+        std::find(models.begin(), models.end(), shown) == models.end();
     std::vector<Option> options;
     for (auto const &entry : models)
       options.push_back({entry, entry});
     options.push_back({L"", L"自定义…"});
-    auto combo = select_control(label, std::move(options), custom ? L"" : model,
+    auto combo = select_control(label, std::move(options), custom ? L"" : shown,
                                 [this, model_key, list_key, choose](std::wstring const &value) {
                                   if (value.empty())
                                     custom_model_lists_[model_key] = list_key;
@@ -25783,9 +25865,12 @@ private:
   }
 
   // 语音页的模型：服务预置的模型加上输入框，选中一个模型保存后重画整页，输入框边输入边写进设置。
+  // `accepted` 给自定义模型用：腾讯的模型名非法时共享层会拒绝整份保存，设置页先就地拦住。
   void add_voice_model_picker(StackPanel const &group, std::wstring const &title,
                               std::wstring const &subtitle, std::wstring const &label,
-                              std::wstring const &model_key, vs::ProviderDefaults const *preset) {
+                              std::wstring const &model_key, vs::ProviderDefaults const *preset,
+                              std::function<bool(std::wstring const &)> accepted = nullptr,
+                              std::wstring blank_selection = {}) {
     std::vector<std::wstring> models;
     if (preset)
       for (auto const &entry : preset->models)
@@ -25795,14 +25880,16 @@ private:
         [this, model_key](std::wstring const &value) {
           change([&](PreferencesDocument &doc) { doc.SetString(model_key, value); }, true);
         },
-        [this, model_key](std::wstring const &name) {
-          return voice_text_input(name, model_key, false, L"", 0, nullptr);
-        });
+        [this, model_key, accepted = std::move(accepted), blank_selection](std::wstring const &name) {
+          return voice_text_input(name, model_key, false, blank_selection, 0, accepted);
+        },
+        blank_selection);
   }
 
   // 云服务的几行（VoiceAsrProviderSettingsSection 的 foldAdvanced 排法和 DoubaoOptionsRows）：接入说明、豆包鉴权方式、旧版鉴权的 App Key 和令牌留在外面；接口地址、识别模型、资源 ID 和豆包的识别选项收进「更多选项」，用户改过接口地址或资源 ID 时一打开就展开。豆包的两个流式预设和自定义地址写的都是 asr_endpoint，合成一个「流式接口」下拉，选「自定义地址」或存的地址不是预设时下面多一行地址输入框。豆包的识别请求不读识别模型（VoiceInputSession 只给 DoubaoAsrClient 接口、凭据和资源 ID），选豆包时不画这一行。
   void build_asr_service_rows(StackPanel const &group, std::wstring const &provider, bool doubao,
                               std::wstring const &auth_mode) {
+    const bool tencent = vs::is_tencent_asr(provider);
     const auto *asr_preset = vs::find_defaults(voice_provider_catalog().asr, provider);
     if (asr_preset)
       add_provider_link(group, L"识别服务", asr_preset->documentation);
@@ -25818,9 +25905,23 @@ private:
     if ((doubao && auth_mode == L"legacy") || indexing_)
       voice_text_row(group, 0xE8D7, L"Doubao App Key", L"旧版控制台鉴权使用", L"Doubao App Key",
                      L"voice_input.asr_app_key", true);
+    // 腾讯云只显示并保存自己的 AppID、SecretID；SecretKey 复用下面的令牌槽位。
+    // 两行都按共享层的保存校验就地拦住非法输入：否则每次键入都会整份保存被拒、重读后回滚。
+    if (tencent || indexing_) {
+      voice_text_row(group, 0xE8D7, L"AppID", L"腾讯云账号的 AppID", L"AppID",
+                     L"voice_input.tencent_app_id", true, L"", 64,
+                     [](std::wstring const &value) {
+                       return vs::tencent_app_id_saveable(value);
+                     });
+      voice_text_row(group, 0xE8D7, L"SecretID", L"腾讯云访问管理的 SecretID", L"SecretID",
+                     L"voice_input.tencent_secret_id", true, L"", 256,
+                     [](std::wstring const &value) {
+                       return vs::tencent_secret_id_saveable(value);
+                     });
+    }
     const std::wstring token_label(vs::asr_token_label(provider, auth_mode));
-    voice_text_row(group, 0xE72E, token_label, L"仅保存在本机设置中", token_label,
-                   L"voice_input.asr_token", true);
+    add_row(group, 0xE72E, token_label, L"仅保存在本机设置中",
+            voice_token_input(L"asr", provider, token_label));
 
     const auto endpoint = document_.String(L"voice_input.asr_endpoint", L"");
     // 搜索结果指向收起的那几行时也要展开，否则滚过去也看不见。
@@ -25896,14 +25997,27 @@ private:
                          return true;
                        });
     }
-    if (!doubao || indexing_) {
+    // 腾讯云的地址由共享层固定并签名，不给可编辑的地址框；模型仍从共享目录里选。
+    if ((!doubao && !tencent) || indexing_)
       voice_text_row(rows, 0xE71B, L"识别接口地址", L"留空使用当前服务的默认地址", L"识别接口地址",
                      L"voice_input.asr_endpoint");
+    if (!doubao || indexing_) {
+      std::function<bool(std::wstring const &)> model_accepted;
+      if (tencent)
+        model_accepted = [](std::wstring const &value) {
+          return vs::tencent_model_saveable(value);
+        };
+      std::wstring tencent_blank;
+      if (tencent)
+        tencent_blank = asr_preset && !asr_preset->model.empty()
+                            ? asr_preset->model
+                            : std::wstring(vs::tencent_default_model);
       add_voice_model_picker(rows, L"识别模型", L"由语音服务选择对应模型", L"识别模型",
-                             L"voice_input.asr_model", asr_preset);
+                             L"voice_input.asr_model", asr_preset, std::move(model_accepted),
+                             std::move(tencent_blank));
     }
     if (doubao || indexing_) {
-      // 只有豆包的识别请求读资源 ID 和下面这几项；标点在「识别」组里的「自动添加标点」。
+      // 只有豆包的识别请求读资源 ID、语义顺滑和热词表；标点在「识别」组里的「自动添加标点」。
       voice_text_row(rows, 0xE8EC, L"Doubao 资源 ID", L"仅豆包识别使用", L"Doubao 资源 ID",
                      L"voice_input.asr_resource_id");
       rows.Children().Append(group_note(L"以下豆包识别选项随识别请求发送给豆包"));
@@ -25911,6 +26025,9 @@ private:
       bool_row(rows, 0xE8FB, L"语义顺滑", L"", L"voice_input.doubao_enable_ddc", false);
       voice_text_row(rows, 0xE8EC, L"热词表 ID", L"", L"热词表 ID",
                      L"voice_input.doubao_boosting_table_id");
+    } else if (tencent || indexing_) {
+      // 腾讯云只复用「数字格式化」这一项（convert_num_mode），没有 DDC 和热词表。
+      bool_row(rows, 0xE8EF, L"数字格式化", L"", L"voice_input.doubao_enable_itn", true);
     }
   }
 
@@ -25920,13 +26037,25 @@ private:
     auto string = [](std::wstring const &value) { return JsonValue::CreateStringValue(hstring(value)); };
     JsonObject config;
     config.SetNamedValue(L"provider", string(provider));
-    config.SetNamedValue(L"endpoint", string(vs::provider_setting_value(
+    config.SetNamedValue(L"endpoint", string(vs::asr_test_endpoint(
+                                          provider,
                                           document_.String(L"voice_input.asr_endpoint", L""),
-                                          provider, voice_provider_catalog().asr, true)));
+                                          voice_provider_catalog().asr)));
     config.SetNamedValue(L"model", string(vs::provider_setting_value(
                                        document_.String(L"voice_input.asr_model", L""), provider,
                                        voice_provider_catalog().asr, false)));
-    config.SetNamedValue(L"token", string(document_.String(L"voice_input.asr_token", L"")));
+    config.SetNamedValue(L"token", string(current_voice_token(L"asr", provider)));
+    if (vs::is_tencent_asr(provider)) {
+      // 共享凭据探测只读腾讯自己的字段；地址固定，豆包的 app_id、资源 ID 和鉴权方式都不参与。
+      config.SetNamedValue(L"app_id", string(document_.String(L"voice_input.tencent_app_id", L"")));
+      config.SetNamedValue(L"secret_id",
+                           string(document_.String(L"voice_input.tencent_secret_id", L"")));
+      config.SetNamedValue(L"enable_itn", JsonValue::CreateBooleanValue(
+                                              document_.Boolean(L"voice_input.doubao_enable_itn", true)));
+      config.SetNamedValue(L"enable_punc", JsonValue::CreateBooleanValue(
+                                               document_.Boolean(L"voice_input.doubao_enable_punc", true)));
+      return config;
+    }
     if (provider != L"doubao")
       return config;
     const std::wstring auth_mode(
@@ -25956,7 +26085,9 @@ private:
     current.SetNamedValue(L"provider", JsonValue::CreateStringValue(hstring(previous)));
     for (auto field : {L"endpoint", L"model", L"token"})
       current.SetNamedValue(field, JsonValue::CreateStringValue(
-          hstring(document_.String(L"voice_input." + prefix + L"_" + field, L""))));
+          hstring(field == L"token"
+                      ? current_voice_token(prefix, previous)
+                      : document_.String(L"voice_input." + prefix + L"_" + field, L""))));
     JsonObject slots;
     const auto stored = document_.Value(L"voice_input." + prefix + L"_tokens");
     if (stored && stored.ValueType() == JsonValueType::Object)
@@ -26047,8 +26178,8 @@ private:
                            polish_preset);
     voice_text_row(group, 0xE71B, L"润色接口地址", L"留空使用当前服务的默认地址", L"润色接口地址",
                    L"voice_input.polish_endpoint");
-    voice_text_row(group, 0xE72E, L"润色 API Token", L"仅保存在本机设置中", L"润色 API Token",
-                   L"voice_input.polish_token", true);
+    add_row(group, 0xE72E, L"润色 API Token", L"仅保存在本机设置中",
+            voice_token_input(L"polish", provider, L"润色 API Token"));
 
     // 润色方案（PolishPromptSection）：内置方案只读地显示它的完整提示词，自定义方案就地编辑，空着时发送内置的「精炼整理」。
     const std::wstring slot(
@@ -26108,11 +26239,11 @@ private:
                           config.SetNamedValue(L"model", string(vs::provider_setting_value(
                                                              document_.String(L"voice_input.polish_model", L""),
                                                              current, voice_provider_catalog().polish, false)));
-                          config.SetNamedValue(L"token", string(document_.String(L"voice_input.polish_token", L"")));
+                          config.SetNamedValue(L"token", string(current_voice_token(L"polish", current)));
                           return config;
                         },
                         [this] {
-                          return vs::polish_test_disabled(document_.String(L"voice_input.polish_token", L""));
+                          return vs::polish_test_disabled(current_voice_token(L"polish", current));
                         });
   }
 

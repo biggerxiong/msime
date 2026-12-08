@@ -472,11 +472,11 @@ IBus 属性菜单中的“显示译文”（候选翻译开关）在配置绝对
 
 Wayland 且系统提供 `wayland-client`、`wayland-scanner`、`xdg-shell` 协议文件和 `pangocairo` 时，宿主优先使用 `wlr-layer-shell` 底部居中的 overlay layer：尺寸随布局变化，exclusive zone 为 0，因此停在其他面板保留区之上 10 px 处（与 X11、macOS 的工作区底部之上 10 px 一致），按所在输出的整数缩放（`wl_output.scale`）绘制并设置 buffer scale，在 HiDPI 屏上不再被放大发虚；具体放在哪块输出仍由 compositor 决定。不支持该协议的 compositor 会回退到 IBus 辅助栏。X11 且同时提供 `x11`、`xfixes`、`xrandr`、`cairo-xlib` 和 `pangocairo` 开发模块时使用不抢焦点的原生浮层，按前台窗口所在显示器（取不到时用指针所在或主显示器，经 XRandR 枚举）的工作区底部之上 10 px 居中定位，尺寸按 `Xft.dpi`/`GDK_SCALE` 缩放，每次显示时重新计算；没有 XRandR 时回退到 EWMH 工作区或 root 屏幕尺寸并保留多屏负坐标。有合成管理器（`_NET_WM_CM_S<n>` 有属主）时用 32 位 ARGB visual 画出半透明圆角，没有时面板不透明，用 Shape 扩展裁成圆角；合成管理器在两次录音之间启停时，下次显示会按新状态重建窗口。浮层只有两个圆形按钮区域接收鼠标输入，其余区域保持输入透明；文字用系统的 Sans 字体经 Pango 排版，不再依赖 misc-fixed 点阵字体。连接失败也会回退到 IBus。Wayland 后端同样不请求键盘焦点、不占用工作区；没有可用指针设备时仍可通过 IBus 菜单完成动作。可用 `MSIME_WAVE_OVERLAY_BACKEND=wayland`、`x11` 或 `ibus` 请求指定后端。构建时缺少 `pangocairo`（或 X11 的 `cairo-xlib`）就不编译对应后端，语音状态改由辅助文字显示；这两项与 `x11`/`xfixes`/`xrandr` 分开检查，所以缺少它们时 X11 的 Caps Lock 撤回照样编进来。实时转写里的 NUL 等控制字符（换行和制表符除外）在进入浮层之前就被丢掉。
 
-Fcitx5 对同一组流式语音设置采用同样语义：豆包流式识别且 `stream_inline_preedit=true` 时把 partial 写入原生预编辑，与存着的 `commit_mode` 无关；关闭开关或使用其他识别服务时只在辅助区域显示。最终响应为空但已经收到有效 partial 时，保留最后一份有界中间转写作为最终提交；完成、取消、失焦和会话关闭都会清除预编辑与缓存，避免旧代次重新出现。
+Fcitx5 对同一组流式语音设置采用同样语义：豆包或腾讯云混元的流式识别且 `stream_inline_preedit=true` 时把 partial 写入原生预编辑，与存着的 `commit_mode` 无关；关闭开关或使用其他识别服务时只在辅助区域显示。最终响应为空但已经收到有效 partial 时，保留最后一份有界中间转写作为最终提交；腾讯云混元是例外（见下文「腾讯云混元实时识别」）：它只认显式最终结果，空最终按未识别处理，不退回中间转写；完成、取消、失焦和会话关闭都会清除预编辑与缓存，避免旧代次重新出现。
 
 Fcitx5 宿主复用同一套 X11/Wayland 原生浮层和取消、完成按钮；没有可用的显示后端、浮层无法显示（例如 GNOME Wayland 没有 `wlr-layer-shell`）或 `MSIME_WAVE_OVERLAY_BACKEND=ibus`（也接受 `auxiliary`）时，实时状态回退到 Fcitx5 输入面板上方的辅助文字。辅助文字与 IBus 回退时完全相同，由 `src/overlay/WaveOverlayFeedback.h` 生成：第一行是状态（“正在录音…”“识别中...”“处理中...”，空格锁定后是“录音已锁定 · 可松开快捷键 · 再按快捷键或点击语音菜单结束 · Esc 取消”）和录音时的十格麦克风电平，第二行是最近 160 个字符的转写，更早的文字以“…”表示。空格锁定在按下空格时立即反映到浮层或辅助文字上，不等下一次轮询。浮层显示失败后本次录音都走辅助文字，下次录音再尝试浮层，与 IBus 的回退一致。Fcitx5 的浮层同样不请求键盘焦点，完成、取消、异常和焦点关闭都会清理浮层；识别进行中再次点完成、再按快捷键或点语音菜单不会重复向语音服务发送结束请求。
 
-语音失败时两个宿主都会告诉用户，对应 Windows 语音服务弹出的提示框：浮层（没有浮层时是辅助栏）显示固定的一句话 6 秒（与 macOS 相同），按 Esc、切换焦点或开始下一次录音会提前收起；浮层上的提示在继续打字时不收起，与 macOS 一致（IBus 以前每次重画候选都会把它收掉），只显示在辅助栏时则把那一行让给候选；浮层上的失败提示是一个按文字加宽的胶囊，只有这句话，没有波形和按钮，分别说明未识别到文字、语音服务或提供商出错、结束录音被拒（本次语音随之取消）以及没有配置语音服务；语音服务报告缺少 websockets 或录音工具时改为说明该装什么，报告本地识别组件（`msime-voice-local` 或 sherpa-onnx 运行时）缺失时提示“本地语音识别组件无法加载，请重新安装输入法”，因为重新录音无法解决。语音服务没有给出结果（包括无法连接或返回失败）算作服务出错，不会提示未识别到文字。文字是固定的，不透传 provider 的错误信息，以免其中带出凭据等私人内容；流式 C ABI 只在 `detail` 是 `websockets`、`recorder` 或 `local_asr` 时以 `voice_dependency_missing:<detail>` 错误返回，其他失败仍返回空值。Fcitx5 此前在这些情况下只是收起浮层，看上去像按键没有反应。Fcitx5 浮层也和 IBus 一样区分“识别中...”与“处理中...”两种收尾状态，并在按住空格锁定录音时显示取消、完成按钮。
+语音失败时两个宿主都会告诉用户，对应 Windows 语音服务弹出的提示框：浮层（没有浮层时是辅助栏）显示固定的一句话 6 秒（与 macOS 相同），按 Esc、切换焦点或开始下一次录音会提前收起；浮层上的提示在继续打字时不收起，与 macOS 一致（IBus 以前每次重画候选都会把它收掉），只显示在辅助栏时则把那一行让给候选；浮层上的失败提示是一个按文字加宽的胶囊，只有这句话，没有波形和按钮，分别说明未识别到文字、语音服务或提供商出错、结束录音被拒（本次语音随之取消）以及没有配置语音服务；语音服务报告缺少 websockets 或录音工具时改为说明该装什么（选的是腾讯云混元时，缺 websockets 的提示说明腾讯云语音也要 `python3-websockets`），报告本地识别组件（`msime-voice-local` 或 sherpa-onnx 运行时）缺失时提示“本地语音识别组件无法加载，请重新安装输入法”，报告腾讯云识别组件（`libmsime_host_api.so`）缺失时提示“腾讯云语音识别组件缺失，请重新安装输入法”，因为重新录音无法解决。语音服务没有给出结果（包括无法连接或返回失败）算作服务出错，不会提示未识别到文字。文字是固定的，不透传 provider 的错误信息，以免其中带出凭据等私人内容；流式 C ABI 只在 `detail` 是 `websockets`、`recorder`、`local_asr` 或 `host_api` 时以 `voice_dependency_missing:<detail>` 错误返回，其他失败仍返回空值。Fcitx5 此前在这些情况下只是收起浮层，看上去像按键没有反应。Fcitx5 浮层也和 IBus 一样区分“识别中...”与“处理中...”两种收尾状态，并在按住空格锁定录音时显示取消、完成按钮。
 
 两个宿主向 provider 转发的语音选项由共享的 `src/voice/VoiceProviderOptions.h` 生成，不再各维护一份：Fcitx5 以前那份漏掉了提示词，选了自定义润色方案的用户在这里得到的其实是默认的整理提示词。内置方案只以 `polish_prompt_id` 发送方案名，provider 使用该方案的内置提示词；自定义方案另以 `polish_prompt_custom_1`、`polish_prompt_custom_2` 或 `polish_prompt_custom_3` 发送所选槽位的内容，槽位为空时 provider 使用默认的整理提示词。超过 8 KiB 的提示词直接拒绝，不截断，以免被截断的指令改变润色的意思。
 
@@ -853,20 +853,20 @@ IBus 宿主在后台通过共享 Host API 查询随包 `msime-english.db`。目�
 
 ## 随包语音服务
 
-`msime-linux-voice-provider` 接收现有 `voice`、`voice_stop` 和 `voice_cancel` 请求，实现 OpenAI、Groq、SiliconFlow、EveryAPI、Mistral、百炼的 HTTP 语音识别及可选润色。需要 Python 3.9+，录音使用 `pulseaudio-utils` 的 `parec`（也适用于 PipeWire 的 PulseAudio 兼容服务），或 `alsa-utils` 的 `arecord`。默认优先使用已安装的 `parec`，可用 `--capture alsa` 显式选择 ALSA；选定后设备打开失败会返回失败，不会偷偷改用另一麦克风。
+`msime-linux-voice-provider` 接收现有 `voice`、`voice_stop` 和 `voice_cancel` 请求，实现 OpenAI、Groq、SiliconFlow、EveryAPI、Mistral、百炼的 HTTP 语音识别、豆包与腾讯云混元的实时识别及可选润色。需要 Python 3.9+，录音使用 `pulseaudio-utils` 的 `parec`（也适用于 PipeWire 的 PulseAudio 兼容服务），或 `alsa-utils` 的 `arecord`。默认优先使用已安装的 `parec`，可用 `--capture alsa` 显式选择 ALSA；选定后设备打开失败会返回失败，不会偷偷改用另一麦克风。
 
 ```sh
 msime-linux-voice-provider "$XDG_RUNTIME_DIR/msime-client/voice.sock" \
   --config /absolute/private-voice.json --capture pulse
 ```
 
-先按在线服务章节创建当前用户专用的运行目录，再把 socket 绝对路径填入 `voice_provider_socket`。配置文件必须是当前用户所有、其他用户无权限的普通 JSON 文件，至少含 `asr` 与 `polish` 对象之一；文件不存在时服务照常启动，只有本地识别可用，云端识别请求在文件写好后的下一次录音生效。批量识别及润色对象包含 `provider`、`token` 两个非空字符串，以及可选的 `endpoint` 和 `model`。HTTP ASR provider 支持 `openai`、`groq`、`siliconflow`、`everyapi`、`mistral`、`bailian`；润色支持 `openai`、`groq`、`siliconflow`、`deepseek`。这些批量接口须为 HTTPS 且不允许重定向，凭据不通过 socket 查询或命令行参数传递。设置中的 provider/model 须与服务配置一致；私有配置在每次录音开始时重新加载，更换凭据或端点无需重启服务。
+先按在线服务章节创建当前用户专用的运行目录，再把 socket 绝对路径填入 `voice_provider_socket`。配置文件必须是当前用户所有、其他用户无权限的普通 JSON 文件，至少含 `asr` 与 `polish` 对象之一；文件不存在时服务照常启动，只有本地识别可用，云端识别请求在文件写好后的下一次录音生效。批量识别及润色对象包含 `provider`、`token` 两个非空字符串，以及可选的 `endpoint` 和 `model`。HTTP ASR provider 支持 `openai`、`groq`、`siliconflow`、`everyapi`、`mistral`、`bailian`；润色支持 `openai`、`groq`、`siliconflow`、`deepseek`。这些批量接口须为 HTTPS 且不允许重定向，凭据不通过 socket 查询或命令行参数传递。腾讯云混元的实时接口使用 `asr.provider:"tencent"` 和三项凭据，详见下节。设置中的 provider/model 须与服务配置一致；不一致时这次录音只返回失败，服务日志会写出设置与私有配置两边的 provider/model，便于定位是漏改 `asr_model` 还是少了条目。私有配置在每次录音开始时重新加载，更换凭据或端点无需重启服务。
 
-服务集合、默认地址/模型与 HTTP 请求格式由共享 Rust 语音目录生成到 `scripts/msime_voice_provider_catalog.py`；语音脚本同步导入，私有配置和 profile 的校验、自定义值优先及本地/豆包的处理保持由宿主管理。修改共享目录后，在仓库根目录运行 `cargo run --quiet --locked -p msime-client-providers --example export_voice_provider_catalog -- --write`，再用 `--check` 检查。生成模块与润色提示词模块一起安装到各版本的 `bin` 目录；`tests/voice/provider_catalog.py` 固定原目录并用合成模块验证实际配置和请求读取生成值，可用 `--provider <已安装的语音脚本>` 验证安装产物。
+服务集合、默认地址/模型与 HTTP 请求格式由共享 Rust 语音目录生成到 `scripts/msime_voice_provider_catalog.py`；语音脚本同步导入，私有配置和 profile 的校验、自定义值优先及本地/豆包/腾讯的处理保持由宿主管理。修改共享目录后，在仓库根目录运行 `cargo run --quiet --locked -p msime-client-providers --example export_voice_provider_catalog -- --write`，再用 `--check` 检查。生成模块与润色提示词模块一起安装到各版本的 `bin` 目录；`tests/voice/provider_catalog.py` 固定原目录并用合成模块验证实际配置和请求读取生成值，可用 `--provider <已安装的语音脚本>` 验证安装产物。
 
 服务通过 `parec`、`pw-cat` 或 `arecord` 捕获 16kHz 单声道 PCM（.deb 以 Recommends 声明 `pulseaudio-utils | pipewire-bin | alsa-utils`），在内存中封装 WAV，按共享格式发送 multipart 上传或带 `input_audio` 的 Chat Completions 请求。所选后端的录音工具不存在时服务照常启动并在日志中写明，录音请求返回 `detail` 为 `recorder` 的 `voice_dependency_missing`，IBus 与 Fcitx5 宿主都提示“未找到录音工具，请安装 pulseaudio-utils、pipewire-bin 或 alsa-utils”，装上工具后下一次录音即可使用。配置文件、socket 目录、录音设备名或录音上限无效，命令行参数有误，或服务已在运行、socket 无法恢复时，服务以状态 2 退出，systemd 不再重启。默认录音上限 300 秒，可用 `--max-recording-seconds` 设置为 1–600 秒；到时自动停止并识别。松开录音快捷键也走同一完成路径，取消则丢弃结果。小于 250ms 的录音不上传，上传音频不超过 20 MiB；SiliconFlow 按 Windows 行为补静音、省略 language 字段，并在网络或服务端错误后最多重试一次。每次 ASR 网络操作超时 60 秒，可选润色超时 3 秒，润色失败保留原转写。正在发送的 HTTP 请求不能撤回，但取消后其结果不会交给输入目标。
 
-润色保留 Windows 的精炼整理、忠实校对、中翻英、口语整理及三个自定义提示词选择，并沿用 `<asr_text>` 包装和 provider thinking 设置。批量识别没有录音中的实时转写；启用润色时可先返回原始转写的 partial，再返回整理后的 final。Doubao 实时识别使用下述 WSS 配置。
+润色保留 Windows 的精炼整理、忠实校对、中翻英、口语整理及三个自定义提示词选择，并沿用 `<asr_text>` 包装和 provider thinking 设置。批量识别没有录音中的实时转写；启用润色时可先返回原始转写的 partial，再返回整理后的 final。Doubao 与腾讯云混元实时识别分别使用下述两节的 WSS 配置。
 
 提示音尊重 `sound_enabled`，通过 `paplay` 或 `aplay` 播放短提示音。输入法宿主和桌面语音面板只转发总开关 `sound_enabled`，不再转发开始、结束提示音各自的开关；provider 仍接受 `start_sound`、`end_sound`（缺省都为开），供自行接入的客户端使用。`mute_system_audio` 在支持 JSON 输出的 `pactl` 上暂时静音最多 32 个现有播放流，结束或取消后恢复被本服务改变的流；已有静音、已消失或被替换的流不会强制改写。缺少这些可选工具时继续录音。单次仅占用一个麦克风，最多四条语音任务等待网络，控制请求另留容量；会话按连接进程及 generation 区分。客户端断开录音连接或服务收到终止信号时停止采集并恢复播放流。原始音频、转写和凭据均不写入磁盘或日志。
 
@@ -879,6 +879,47 @@ Doubao 的 `asr` 配置包含 `provider:"doubao"`、`endpoint`（WSS，如 Windo
 实现沿用 Windows 固定提交 `b21a1671` 的二进制协议：16kHz、16-bit、单声道 PCM，每 200ms 一帧，gzip 压缩，递增序列号，结束帧使用负序列号。`doubao_enable_itn`、`doubao_enable_punc`、`doubao_enable_ddc` 和 `doubao_boosting_table_id` 进入首帧选项。录音中的变更转写以 partial 事件返回；宿主继续根据 `stream_inline_preedit` 决定是否更新预编辑。松开或达到录音上限后发送结束帧，最多等待 30 秒获取最终结果，再进行可选润色。服务错误、超时和取消不会把中间结果冒充最终结果上屏。
 
 音频发送队列最多容纳 10 秒音频，满时终止该请求；单个 WebSocket 响应和解压后的正文分别限制为 1 MiB。识别连接启用 TLS 证书检查、禁用 WebSocket 扩展压缩、拒绝重定向，并关闭该连接日志；Doubao 协议自身仍使用 gzip。取消会停止录音、丢弃结果并中断已建立的连接；建立连接阶段最多等待 10 秒。流式上传在录音时即发送音频，取消不能撤回已经发送的数据，短录音虽不会上屏也可能已有音频发出。
+
+### 腾讯云混元实时识别
+
+`asr.provider` 设为 `tencent` 时，语音服务选用共享 Rust 目录里的混元默认模型 `Hy-ASR-3.0-preview` 和官方接口 `wss://asr.cloud.tencent.com/asr/v2`，不需要先录完整段音频。出厂仍使用本地识别，腾讯云不会被隐式选中；当前共享 React 设置页也没有腾讯云三项凭据的输入项，Linux 用手工私有配置接入，不在 `packages/ui` 新增设置。
+
+腾讯云需要 `AppID`、`SecretID` 和 `SecretKey` 三项凭据，`SecretKey` 放在语音服务私有配置的 `token` 字段。把 `$XDG_CONFIG_HOME/msime-client/voice-provider.json`（默认 `~/.config/msime-client/voice-provider.json`）设为仅当前用户所有、权限 `0600` 的普通文件，并把下面的条目合并进已有文件。文件含凭据，不要提交到 Git 或同步到公开的 dotfiles 仓库；用 Git 管理本机配置时把它放在不跟踪的私有文件里。样例只用占位值；**不要用它覆盖现有的 `polish`、其他 `asr_profiles` 等字段**，也不要为某一平台覆盖官方服务集：
+
+```json
+{
+  "asr": {
+    "provider": "tencent",
+    "app_id": "<AppID>",
+    "secret_id": "<SecretID>",
+    "token": "<SecretKey>",
+    "model": "Hy-ASR-3.0-preview"
+  }
+}
+```
+
+已有其他默认识别服务时，也可以只增加 `asr_profiles.tencent`，保留原来的 `asr` 和润色配置：
+
+```json
+{
+  "asr_profiles": {
+    "tencent": {
+      "provider": "tencent",
+      "app_id": "<AppID>",
+      "secret_id": "<SecretID>",
+      "token": "<SecretKey>"
+    }
+  }
+}
+```
+
+`endpoint` 可以省略；若填写，只接受 `wss://asr.cloud.tencent.com/asr/v2`（末尾 `/` 等价），其他主机、路径、端口、查询、用户信息或片段一律使这条腾讯配置无效，语音服务不会把签名或音频发往别处。`model` 也可以省略，回退到 `Hy-ASR-3.0-preview`；`app_id` 必须是 ASCII 数字，`secret_id` 只能含 ASCII 字母、数字、下划线和短横线，`token` 必须是可见 ASCII。凭据只从所有者专用文件读取，socket 上的 `options` 不能覆盖地址或凭据，也不会把词库热词带进腾讯握手。`doubao_enable_itn` 与 `doubao_enable_punc` 沿用现有开关：前者控制数字转换，后者控制是否过滤标点。腾讯条目写错时服务只在日志里写一行 `ignoring invalid Tencent ASR entry` 并忽略这一条，其他识别服务、润色和本地识别照常运行；改好文件后下一次录音重新读取，不需要重启。设置页会后台校验私有文件里的腾讯条目，但当前界面不展示它（没有腾讯凭据输入表单）；保存其他识别或润色服务时原样保留腾讯条目的三项凭据和私有字段，状态和错误只能从服务日志或私有文件确认。
+
+然后在同一状态目录里改现有偏好快照。先退出设置窗口和正在使用它的输入法（或停用对应的 systemd 用户服务），备份 `preferences.json`，再只合并 `preferences.voice_input.asr_provider` 与 `preferences.voice_input.asr_model` 两个字段：把前者改为 `tencent`，清空或删除后者，让服务使用私有配置里的模型（未填时是默认模型），并把现有 `revision` 加一。实际文件顶层形如 `{"format_version":1,"revision":<现有值>,"preferences":{...}}`；不要用只含根 `voice_input` 的片段覆盖整份文件，也不要替换 `format_version`、`revision` 或其余 `preferences`。`preferences.json` 位于 `runtime-options.json` 的 `preferences_directory`（默认 `$XDG_CONFIG_HOME/msime-client`），与语音服务默认 `--config` 读取的 `voice-provider.json` 在同一状态目录。
+
+修改私有文件后不需要重启服务，下一次录音会重新读取；Linux 共享设置页没有腾讯语音的「测试」入口，若客户端直接通过语音服务 socket 发起凭据探测，私有文件里没有 `tencent` 条目时只返回失败，不会改写全局设置。若由 systemd 管理，仍按「用户服务启动」一节确认 `msime-linux-voice.socket` 已启用；从源码检出运行时，腾讯分支需要已安装的 `libmsime_host_api.so` 和 Python `websockets` 15（与豆包相同）。缺少 Host API 时腾讯请求返回 `{"ok":false,"error":"voice_dependency_missing","detail":"host_api"}`，缺少 WebSocket 客户端时 `detail` 为 `websockets`；IBus 与 Fcitx5 都给出固定安装提示，其他 provider 的 HTTP 识别和本地识别不受影响。凭据探测直接调用共享 Rust 的静音握手，不打开麦克风；录音会话仍通过同一个 WebSocket 客户端取签名地址。
+
+录音开始后，服务先等服务器返回第一条有效的 `code:0` 业务握手，之后才发送裸 16 kHz、16-bit、单声道 PCM。业务握手最多等 5 秒；握手后录音期间长时间没有识别回包是正常停顿，不会按 30 秒无结果结束会话。音频按每 6400 字节（200 ms）约 1:1 的实时节奏发送，握手期间积压的音频和结束时的最后一包都不会一次性突发；结束时先发送剩余偶数字节，再发送 UTF-8 文本帧 `{"type":"end"}`。识别连接启用默认 TLS 证书校验、禁用 WebSocket 扩展压缩并拒绝重定向，不发送认证请求头，也不把腾讯热点词带进握手。服务持续接收文本帧，经共享分句解析返回整句 partial 预览；只有主动发送 end 后收到有效 `final` 才把结果交给现有 final/润色/上屏路径。发送 end 已成功且收到 final 后，关闭 WebSocket 的收尾失败不影响这次完整结果；握手失败、发送 end 失败、等待最终结果超时、断开、服务端错误、提前 final 或取消都不会把 partial 当最终结果。IBus 和 Fcitx5 在本次录音的 provider 快照为腾讯时也不会退回落成中间结果，空最终同样不提交。发送 end 后最多等 30 秒最终结果；单次录音最多 300 秒，`--max-recording-seconds` 更低时沿用更低的值。取消会立即中断 Socket 并唤醒发送节奏，但已经发出的音频不能撤回。正在录音时即向腾讯云发送音频，短录音也可能已有数据发出。
 
 ### 本地识别
 

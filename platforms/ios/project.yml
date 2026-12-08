@@ -497,6 +497,7 @@ targets:
       - path: App/Sources/settings/SettingsAutosave.swift
       - path: App/Services/AboutUpdateRequestState.swift
       - path: App/Services/CustomService.swift
+      - path: App/Services/TencentVoiceClient.swift
       - path: App/Services/AIProviderCatalog.swift
       - path: App/Services/VoiceProviderCatalog.swift
       - path: App/Services/LocalSpeechModel.swift
@@ -568,6 +569,7 @@ targets:
       - path: App/Sources/account/LoginConsentPolicy.swift
       - path: App/Services/BoundedFileReader.swift
       - path: App/Services/CustomService.swift
+      - path: App/Services/TencentVoiceClient.swift
       - path: App/Services/AIProviderCatalog.swift
       - path: App/Services/VoiceProviderCatalog.swift
       - path: App/Services/DoubaoHostFrameCodec.swift

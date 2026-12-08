@@ -92,6 +92,11 @@ constexpr jsize kOnlineBodyLimit = 262144;
 constexpr jsize kOnlineCandidatesLimit = 16384;
 constexpr jsize kDoubaoAudioPcmLimit = 1 * 1024 * 1024;
 constexpr jsize kDoubaoBoostingLimit = 4096;
+// 与头文件 MSIME_TENCENT_ASR_DECODE_REQUEST_MAX_BYTES 一致：1 MiB 原始消息转义后约两倍，再加有界历史。
+// 解析出的原始 message 仍由共享解码器限制在 1 MiB；请求含转写分句与原文，属于敏感数据，不记录。
+constexpr jsize kTencentAsrDecodeLimit = 2 * 1024 * 1024 + 256 * 1024;
+// 与 msime_client_tencent_asr_configuration_issue 的请求上限一致；请求含 SecretKey，不记录。
+constexpr jsize kTencentAsrConfigurationLimit = 32 * 1024;
 constexpr jsize kPolishPromptIdLimit = 256;
 constexpr jsize kPolishPromptCustomLimit = 8192;
 }
@@ -422,6 +427,15 @@ JNIEXPORT jbyteArray JNICALL Java_app_msime_android_NativeClient_cloudClipboardW
 JNIEXPORT jbyteArray JNICALL Java_app_msime_android_NativeClient_dictionarySyncRaw(JNIEnv *env, jclass, jbyteArray request) {
     return bounded_request(env, request, kDictionarySyncRequestLimit,
         msime_client_dictionary_sync);
+}
+// 腾讯云混元流式识别的按句解码；分句状态属于当次会话，请求和返回都不得写进日志。
+JNIEXPORT jbyteArray JNICALL Java_app_msime_android_NativeClient_tencentAsrDecodeMessageRaw(JNIEnv *env, jclass, jbyteArray request) {
+    return bounded_request(env, request, kTencentAsrDecodeLimit, msime_client_tencent_asr_decode_message);
+}
+// 腾讯云三项凭据与模型名的纯校验；只查语法，不签名、不联网，失败不回显输入。
+JNIEXPORT jbyteArray JNICALL Java_app_msime_android_NativeClient_tencentAsrConfigurationIssueRaw(JNIEnv *env, jclass, jbyteArray request) {
+    return bounded_request(env, request, kTencentAsrConfigurationLimit,
+        msime_client_tencent_asr_configuration_issue);
 }
 JNIEXPORT jbyteArray JNICALL Java_app_msime_android_NativeClient_doubaoDecodeFrameRaw(JNIEnv *env, jclass, jbyteArray frame) {
     if (!frame) return response(env, msime_client_doubao_decode_frame(nullptr, 0));

@@ -10,6 +10,7 @@ DEFAULT_MODELS = {
     "mistral": "voxtral-mini-latest",
     "openai": "whisper-1",
     "siliconflow": "FunAudioLLM/SenseVoiceSmall",
+    "tencent": "Hy-ASR-3.0-preview",
     "zhipu": "glm-asr"
   },
   "polish": {
@@ -37,6 +38,7 @@ DEFAULT_ENDPOINTS = {
     "mistral": "https://api.mistral.ai/v1/audio/transcriptions",
     "openai": "https://api.openai.com/v1/audio/transcriptions",
     "siliconflow": "https://api.siliconflow.cn/v1/audio/transcriptions",
+    "tencent": "wss://asr.cloud.tencent.com/asr/v2",
     "zhipu": "https://open.bigmodel.cn/api/paas/v4/audio/transcriptions"
   },
   "polish": {

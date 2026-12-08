@@ -132,6 +132,16 @@
     _service = [self makeService]; _overlay = [self makeOverlay]; _cue = [self makeCue]; _muter = [self makeMuter];
     _options = MSIMEVoiceQuery([self voiceDefaults], 0, NO);
     _socket = [self providerSocket];
+    if (_socket.length) _options = MSIMEVoiceProviderSocketOptions(_options);
+    // 腾讯三项凭据比通用的扁平 token 更具体：先报缺 AppID/SecretID/SecretKey，别把用户送去设置页填别的服务的 API Token。
+    if (MSIMEVoiceTencentCredentialsMissing(_options[@"asr_provider"], _options[@"tencent_app_id"],
+            _options[@"tencent_secret_id"], _options[@"asr_token"], _socket.length != 0)) {
+        NSError *missing = [NSError errorWithDomain:@"app.msime.client.voice.tencent" code:1
+            userInfo:@{MSIMEVoiceFailureDetailKey:
+                @"腾讯云语音识别缺少 AppID、SecretID 或 SecretKey，请打开输入法菜单的「腾讯云语音识别…」填写。"}];
+        [self fail:MSIMEVoiceFailureProvider error:missing];
+        return MSIMEGlobalVoiceStartFailed;
+    }
     if (MSIMEVoiceASRTokenMissing(_options[@"asr_provider"], _options[@"asr_token"], _socket.length != 0)) {
         [self fail:MSIMEVoiceFailureMissingToken error:nil]; return MSIMEGlobalVoiceStartFailed;
     }
@@ -162,7 +172,8 @@
         else [self stopGlobalVoice];
     };
     const BOOL native = MSIMEVoiceUsesNativeHTTPProvider(_options[@"asr_provider"], _socket.length != 0) ||
-        [_options[@"asr_provider"] isEqual:@"local"] || [_options[@"asr_provider"] isEqual:@"doubao"];
+        [_options[@"asr_provider"] isEqual:@"local"] || [_options[@"asr_provider"] isEqual:@"doubao"] ||
+        MSIMEVoiceUsesTencentStreaming(_options[@"asr_provider"], _socket.length != 0);
     const BOOL speech = !native && !_socket.length;
     // 权限弹窗可比手势更长；按住说话授权后要求新的手势，不在松手后补开录音。
     if ((speech && _service.speechAuthorizationStatus != SFSpeechRecognizerAuthorizationStatusAuthorized) ||
@@ -192,6 +203,7 @@
     _socketLease = _socket.length ? MSIMENextVoiceSocketLease() : 0;
     if (_socket.length && !_socketLease) { [self fail:MSIMEVoiceFailureSession error:nil]; return MSIMEGlobalVoiceStartFailed; }
     _options = MSIMEVoiceQuery([self voiceDefaults], _socket.length ? _socketLease : _generation, NO);
+    if (_socket.length) _options = MSIMEVoiceProviderSocketOptions(_options);
     [self startProvider:token];
     [self scheduleAfter:2 action:^{ [weakSelf verifyCapture:token]; }];
     return _token ? MSIMEGlobalVoiceStartAccepted : MSIMEGlobalVoiceStartFailed;
@@ -242,7 +254,8 @@
         return;
     }
     _polisher = [self makePolisher:_options];
-    if ([_options[@"asr_provider"] isEqual:@"local"] || [_options[@"asr_provider"] isEqual:@"doubao"]) {
+    if ([_options[@"asr_provider"] isEqual:@"local"] || [_options[@"asr_provider"] isEqual:@"doubao"] ||
+        MSIMEVoiceUsesTencentStreaming(_options[@"asr_provider"], NO)) {
         _stream = [self makeStream:_options error:&error];
         if (!_stream || ![_stream startWithResult:^(NSString *text, BOOL final, NSError *failure) {
             [weakSelf result:text final:final error:failure token:token];
@@ -256,8 +269,11 @@
             dispatch_async(dispatch_get_main_queue(), ^{
                 MSIMEGlobalVoiceSession *self = weakSelf;
                 if (![self owns:token] || self->_processing) return;
-                if (sent) [self receivedLevel:level token:token];
-                else [self fail:MSIMEVoiceFailureCapture error:sendError];
+                if (sent) {
+                    [self receivedLevel:level token:token];
+                    if ([stream respondsToSelector:@selector(recordingLimitReached)] &&
+                        stream.recordingLimitReached) [self stopGlobalVoice];
+                } else [self fail:MSIMEVoiceFailureCapture error:sendError];
             });
         } deviceUID:device error:&error]) [self fail:MSIMEVoiceFailureCapture error:error];
         return;

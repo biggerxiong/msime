@@ -52,6 +52,9 @@ struct VoiceInputConfig {
   std::string endpoint;
   std::string model;
   std::string token;
+  // 腾讯云混元流式识别的 AppID 与 SecretID；SecretKey 复用上面的 token/asr_tokens 槽位。
+  std::string tencent_app_id;
+  std::string tencent_secret_id;
   std::string app_key;
   std::string doubao_auth_mode;
   std::string resource_id;

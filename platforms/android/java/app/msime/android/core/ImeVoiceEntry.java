@@ -160,9 +160,19 @@ final class ImeVoiceEntry {
         boolean streamingConfigured = configured.streaming() != null;
         boolean needsNetwork = !localConfigured;
         boolean uploadConfigured = !localConfigured && !streamingConfigured && configured.provider() != null;
+        String selectedProvider = JsonPolicy.strictStringOrEmpty(voice.opt("asr_provider"));
+        boolean offlineFallback = s.localSettings.bool(AndroidLocalSettings.VOICE_OFFLINE_FALLBACK);
+        // 明确选了腾讯云却没得到可用配置时，不能把话静默交给系统识别；已经打开的离线回退和已装模型例外。
+        if (TencentAsrCodec.isProvider(selectedProvider) && !localConfigured && !streamingConfigured
+                && !(!online() && offlineFallback && fallbackInstalled)) {
+            String problem = TencentAsrCodec.configurationProblem(voice);
+            // 纯校验通过却拿不到流式配置时是可用性问题，不声称缺三项。
+            s.showVoiceSetup(problem == null ? TencentAsrCodec.CONFIGURATION_UNAVAILABLE : problem);
+            return true;
+        }
         Engine engine = choose(localConfigured, streamingConfigured, !needsNetwork || online(),
-            s.localSettings.bool(AndroidLocalSettings.VOICE_OFFLINE_FALLBACK), fallbackInstalled,
-            uploadConfigured, VoiceRecognitionActivity.available(s));
+            offlineFallback, fallbackInstalled, uploadConfigured,
+            VoiceRecognitionActivity.available(s));
         if (engine == null) return false;
         diagnosticAllowed = s.imeDebugOverlay.logging();
         recordDiagnostic(switch (engine) {
@@ -253,8 +263,9 @@ final class ImeVoiceEntry {
                             configured.endpoint(), configured.model(), configured.token());
                         if (runningUpload.capped()) notice = VoiceFailurePolicy.capped(HttpAsrRecognizer.MAX_MILLIS);
                     } else if (runningStream != null && stream != null) {
-                        text = runningStream.recognize(stream.endpoint(), stream.headers(), stream.itn(),
-                            stream.punctuation(), stream.ddc(), stream.boostingTableId(),
+                        text = runningStream.recognize(stream.endpoint(), stream.headers(),
+                            stream.requestFormat(), stream.itn(), stream.punctuation(), stream.ddc(),
+                            stream.boostingTableId(),
                             (update, last) -> s.main.post(() -> heard(session, update, false)));
                         pcm = runningStream.retainedAudio();
                         HttpAsrRecognizer.Failure interrupted = runningStream.interruption();
@@ -262,7 +273,9 @@ final class ImeVoiceEntry {
                             diagnostic(session, VoiceFailurePolicy.diagnostic(interrupted));
                             notice = VoiceFailurePolicy.interrupted(interrupted);
                         } else if (runningStream.capped()) {
-                            notice = VoiceFailurePolicy.capped(DoubaoRecognizer.MAX_MILLIS);
+                            notice = VoiceFailurePolicy.capped(TencentAsrCodec.isRequestFormat(
+                                stream.requestFormat()) ? TencentAsrCodec.MAX_STREAM_MILLIS
+                                : DoubaoRecognizer.MAX_MILLIS);
                         }
                     }
                 } catch (HttpAsrRecognizer.Refused refused) {

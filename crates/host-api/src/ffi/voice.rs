@@ -103,6 +103,120 @@ pub unsafe extern "C" fn msime_client_voice_websocket_endpoint(
     })
 }
 
+#[derive(serde::Deserialize)]
+struct TencentAsrUrlRequest {
+    #[serde(default)]
+    endpoint: String,
+    app_id: String,
+    secret_id: String,
+    secret_key: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default = "tencent_asr_flag_default")]
+    enable_itn: bool,
+    #[serde(default = "tencent_asr_flag_default")]
+    enable_punc: bool,
+}
+
+fn tencent_asr_flag_default() -> bool {
+    true
+}
+
+/// 生成腾讯云混元流式识别带签名的 `wss` 地址，仅供原生宿主在每次开始识别时现取。
+/// 签名地址里带 `SecretID` 与 `signature`，原始请求包含 `SecretKey`，都属于敏感数据，
+/// 宿主不得记录、缓存或落盘。
+///
+/// # Safety
+/// `request` 必须指向本次调用期间可读的 `length` 个字节。
+#[no_mangle]
+pub unsafe extern "C" fn msime_client_tencent_asr_websocket_url(
+    request: *const u8,
+    length: usize,
+) -> *mut c_char {
+    response(|| {
+        let query: TencentAsrUrlRequest = local_voice_request(request, length, 32_768)?;
+        let url = msime_client_providers::voice::tencent_asr::signed_websocket_url_now(
+            &query.endpoint,
+            &query.app_id,
+            &query.secret_id,
+            &query.secret_key,
+            &query.model,
+            query.enable_itn,
+            query.enable_punc,
+        )
+        .ok_or_else(|| "invalid Tencent ASR configuration".to_owned())?;
+        Ok(json!({ "url": url }))
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct TencentAsrConfigurationRequest {
+    #[serde(default)]
+    app_id: String,
+    #[serde(default)]
+    secret_id: String,
+    #[serde(default)]
+    secret_key: String,
+    #[serde(default)]
+    model: String,
+}
+
+/// 腾讯云三项凭据与模型名的纯校验；只查语法，不发请求、不签名、不判断账号是否开通模型。
+/// 原始请求含 `SecretKey`，任何失败都返回同一句固定错误，不回显输入。
+///
+/// # Safety
+/// `request` 必须指向本次调用期间可读的 `length` 个字节。
+#[no_mangle]
+pub unsafe extern "C" fn msime_client_tencent_asr_configuration_issue(
+    request: *const u8,
+    length: usize,
+) -> *mut c_char {
+    response(|| {
+        let query: TencentAsrConfigurationRequest = local_voice_request(request, length, 32_768)
+            .map_err(|_| "invalid Tencent ASR configuration".to_owned())?;
+        let issue = msime_client_providers::voice::tencent_asr::configuration_issue(
+            &query.app_id,
+            &query.secret_id,
+            &query.secret_key,
+            &query.model,
+        );
+        Ok(json!({ "issue": issue }))
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct TencentAsrDecodeRequest {
+    #[serde(default)]
+    segments: Vec<msime_client_providers::voice::tencent_asr::Segment>,
+    message: String,
+}
+
+/// 解码请求的外层 JSON 上限：合法的 1 MiB 原始消息在最坏情况下会被 JSON 再转义成约两倍，
+/// 再加有界的历史分句。解析出来的原始 `message` 仍由共享解码器限制在 1 MiB。
+const TENCENT_ASR_DECODE_REQUEST_LIMIT: usize = 2 * 1_048_576 + 256 * 1024;
+
+/// 按句 `index` 拼接一帧腾讯云流式识别消息；请求与返回的 `segments` 是 `{text,stable}` 数组。
+/// 签名地址、原始请求和转写全文都属于敏感数据，宿主不得记录、缓存或落盘。
+///
+/// # Safety
+/// `request` 必须指向本次调用期间可读的 `length` 个字节。
+#[no_mangle]
+pub unsafe extern "C" fn msime_client_tencent_asr_decode_message(
+    request: *const u8,
+    length: usize,
+) -> *mut c_char {
+    response(|| {
+        let query: TencentAsrDecodeRequest =
+            local_voice_request(request, length, TENCENT_ASR_DECODE_REQUEST_LIMIT)?;
+        let decoded = msime_client_providers::voice::tencent_asr::decode_message(
+            &query.segments,
+            &query.message,
+        )
+        .map_err(str::to_owned)?;
+        Ok(json!(decoded))
+    })
+}
+
 /// 语音设置的公开服务目录；纯函数，不访问偏好或设备。返回值用标准 JSON 信封封装。
 #[no_mangle]
 pub extern "C" fn msime_client_voice_provider_catalog() -> *mut c_char {

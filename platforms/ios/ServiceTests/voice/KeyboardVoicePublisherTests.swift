@@ -11,12 +11,12 @@ final class KeyboardVoicePublisherTests: XCTestCase {
     return configuration
   }
 
-  /// 只有说完整段上传的联网服务能在键盘里识别；本地模型、系统识别和豆包仍在 App 里。
+  /// 只有说完整段上传的联网服务能在键盘里识别；本地模型、系统识别、豆包和腾讯云仍在 App 里。
   func testOnlyWholeRecordingNetworkServicesArePublished() {
     for provider in VoiceProviderPreset.allCases {
       let published = KeyboardVoicePublisher.keyboardConfiguration(configuration(provider), settings: VoicePolishSettings())
       switch provider {
-      case .local, .system, .doubao: XCTAssertNil(published, "\(provider)")
+      case .local, .system, .doubao, .tencent: XCTAssertNil(published, "\(provider)")
       case .everyAPI, .openAI, .siliconFlow, .groq, .mistral, .bailian, .custom: XCTAssertNotNil(published, "\(provider)")
       }
     }

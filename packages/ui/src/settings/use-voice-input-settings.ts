@@ -36,11 +36,13 @@ export function useVoiceInputSettings({
   const localVoiceAvailable = macos || localModelsAvailable;
   const localVoice = localVoiceAvailable && voiceInput.asr_provider === "local";
   const serviceVoice = !systemVoice && !localVoice;
+  // 腾讯云由鸿蒙设置顶部的原生面板配置，键盘支持它；不在列表里的未知服务仍按不可用处理。
   const harmonyUnsupportedAsr =
     harmony &&
     ![
       "doubao",
       "system",
+      "tencent",
       "openai",
       "siliconflow",
       "groq",

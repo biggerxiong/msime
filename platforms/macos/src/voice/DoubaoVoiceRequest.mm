@@ -1,7 +1,10 @@
 #import "DoubaoVoiceRequest.h"
 #import "VoiceFailureMessages.h"
+#import "TencentVoiceProtocol.h"
 #include "msime_client.h"
 #include "../../../common/HostApiString.h"
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -12,10 +15,51 @@ namespace {
 constexpr std::size_t kDoubaoChunkSamples = 3200; // 200 ms at 16 kHz.
 constexpr NSUInteger kDoubaoResponseLimit = 1024 * 1024;
 constexpr NSUInteger kDoubaoQueuedBytesLimit = 320000;
+// 腾讯云握手最长 10 秒，握手期间不发送；队列留出覆盖握手期限的余量，不能和期限刚好一样。
+constexpr NSUInteger kTencentQueuedBytesLimit = 16000 * 2 * 16; // 16 秒 PCM
+
+// 发送背压不是录音格式问题：队列满说明上行太慢，不能报成“录音格式无效”。
+struct TencentBackpressure : std::exception {
+    const char *what() const noexcept override { return "tencent backpressure"; }
+};
+#ifdef MSIME_TENCENT_VOICE_TESTING
+// 回环夹具在本机立即应答；缩短两个等待，超时用例不用拖 30 秒。
+constexpr NSTimeInterval kTencentHandshakeSeconds = 3;
+constexpr NSTimeInterval kTencentFinalSeconds = 3;
+static NSURL *MSIMETencentVoiceTestEndpoint = nil;
+static NSTimeInterval MSIMETencentVoiceTestEndSendDelay = 0;
+#else
+constexpr NSTimeInterval kTencentHandshakeSeconds = 10;
+constexpr NSTimeInterval kTencentFinalSeconds = 30;
+#endif
 NSError *DoubaoFailure(NSString *detail = nil) {
     NSMutableDictionary *info = [@{NSLocalizedDescriptionKey:@"豆包语音请求失败，请检查服务设置或重试"} mutableCopy];
     if (detail.length) info[MSIMEVoiceFailureDetailKey] = detail;
     return [NSError errorWithDomain:@"app.msime.client.voice.doubao" code:1 userInfo:info];
+}
+// 腾讯云的错误只带本宿主拼好的固定原因或数字错误码，绝不把 URLSession 的 NSError、地址、
+// 请求头或服务端原文交给上屏层。
+NSError *TencentFailure(NSString *detail = nil) {
+    NSMutableDictionary *info = [@{NSLocalizedDescriptionKey:@"腾讯云语音识别请求失败，请检查服务设置或重试"} mutableCopy];
+    if (detail.length) info[MSIMEVoiceFailureDetailKey] = detail;
+    return [NSError errorWithDomain:@"app.msime.client.voice.tencent" code:1 userInfo:info];
+}
+// 腾讯只发裸 PCM：有限、单声道、16 kHz float 样本转成 little-endian signed 16-bit。
+NSData *TencentPCM(const float *samples, std::size_t count) {
+    if (!samples && count) return nil;
+    NSMutableData *pcm = [NSMutableData dataWithLength:count * 2];
+    auto *bytes = static_cast<uint8_t *>(pcm.mutableBytes);
+    for (std::size_t index = 0; index < count; ++index) {
+        if (!std::isfinite(samples[index]) || std::fabs(samples[index]) > 1) return nil;
+        const auto value = static_cast<uint16_t>(static_cast<int16_t>(samples[index] * 32767.0f));
+        bytes[2 * index] = static_cast<uint8_t>(value);
+        bytes[2 * index + 1] = static_cast<uint8_t>(value >> 8);
+    }
+    return pcm;
+}
+NSUInteger MessageLength(NSURLSessionWebSocketMessage *message) {
+    return message.type == NSURLSessionWebSocketMessageTypeData
+        ? message.data.length : [message.string lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
 }
 // The full client request, sequence 1. Nil when the options cannot be encoded.
 NSData *StartFrame(bool enableITN, bool enablePunctuation, bool enableDDC, NSString *boostingTable) {
@@ -109,6 +153,11 @@ BOOL ParseResponse(NSData *message, DoubaoResponse *response) {
     return YES;
 }
 }
+#ifdef MSIME_TENCENT_VOICE_TESTING
+// 测试目标用回环夹具替换已校验的官方签名地址；生产编译没有这个函数和变量。
+void MSIMESetTencentVoiceTestEndpoint(NSURL *url) { MSIMETencentVoiceTestEndpoint = [url copy]; }
+void MSIMESetTencentVoiceTestEndSendDelay(NSTimeInterval seconds) { MSIMETencentVoiceTestEndSendDelay = seconds; }
+#endif
 // Never follow a redirect with custom authentication headers. This separate
 // delegate does not retain the request owner, so dropping it cancels the socket.
 @interface MSIMEDoubaoSocketPolicy : NSObject <NSURLSessionTaskDelegate>
@@ -125,13 +174,21 @@ BOOL ParseResponse(NSData *message, DoubaoResponse *response) {
 @implementation MSIMEDoubaoVoiceRequest {
     NSURLRequest *_request;
     NSData *_initialPacket;
+    NSURLSessionWebSocketMessage *_initialMessage;
     NSURLSession *_session;
     NSURLSessionWebSocketTask *_socket;
-    NSMutableArray<NSData *> *_packets;
+    NSMutableArray<NSURLSessionWebSocketMessage *> *_outbox;
     std::vector<float> _pending;
     NSUInteger _queuedBytes;
     int32_t _sequence;
     BOOL _started, _finishing, _done, _cancelled, _sending, _finalDispatched, _legacyAuth, _opened;
+    BOOL _tencent, _handshakeReceived, _tencentEndSent, _tencentEndSending, _tencentFinalPending;
+    BOOL _tencentPacingStarted, _tencentPumpScheduled, _recordingLimitReached;
+    NSUInteger _tencentSamples;
+    std::chrono::steady_clock::time_point _tencentNextSend;
+    NSURLSessionWebSocketMessage *_tencentEndMessage;
+    NSString *_tencentPendingFinalText;
+    msime::voice::TencentASRProtocol _tencentProtocol;
     NSString *_lastText;
     MSIMEDoubaoResult _result;
 }
@@ -139,6 +196,83 @@ BOOL ParseResponse(NSData *message, DoubaoResponse *response) {
     self = [super init];
     if (!self) return nil;
     if (![options isKindOfClass:NSDictionary.class]) { if (error) *error = DoubaoFailure(); return nil; }
+    id provider = options[@"asr_provider"];
+    if ([provider isKindOfClass:NSString.class] && [[provider lowercaseString] isEqual:@"tencent"]) {
+        _tencent = YES;
+        // 腾讯只读自己的字段；旧 asr_endpoint、豆包 App ID/资源包和 DDC 热词都不参与，
+        // 签名地址也不来自用户配置。
+        NSDictionary *limits = @{@"tencent_app_id":@64, @"tencent_secret_id":@256,
+                                 @"asr_token":@8192, @"asr_model":@256};
+        for (NSString *key in limits) {
+            id value = options[key];
+            if (value && (![value isKindOfClass:NSString.class] ||
+                [value length] > [limits[key] unsignedIntegerValue] ||
+                [value rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound)) {
+                if (error) *error = TencentFailure(@"腾讯云语音识别配置无效，请检查 AppID、SecretID 与 SecretKey。");
+                return nil;
+            }
+        }
+        const auto trimmed = ^NSString *(NSString *value) {
+            return [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+        };
+        NSString *appID = trimmed(options[@"tencent_app_id"] ?: @"");
+        NSString *secretID = trimmed(options[@"tencent_secret_id"] ?: @"");
+        NSString *secretKey = trimmed(options[@"asr_token"] ?: @"");
+        NSString *model = trimmed(options[@"asr_model"] ?: @"");
+        if (!appID.length || !secretID.length || !secretKey.length) {
+            if (error) *error = TencentFailure(@"腾讯云语音识别缺少 AppID、SecretID 或 SecretKey，请先在「腾讯云语音识别…」中填写。");
+            return nil;
+        }
+        bool flags[] = {true, true};
+        NSArray *keys = @[@"doubao_enable_itn", @"doubao_enable_punc"];
+        for (NSUInteger index = 0; index < keys.count; ++index) {
+            id value = options[keys[index]];
+            if (value && (![value isKindOfClass:NSNumber.class] ||
+                CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID())) {
+                if (error) *error = TencentFailure(@"腾讯云语音识别配置无效，请检查 AppID、SecretID 与 SecretKey。");
+                return nil;
+            }
+            if (value) flags[index] = [value boolValue];
+        }
+        NSString *reason = nil;
+        if (!_tencentProtocol.begin(appID, secretID, secretKey, model, flags[0], flags[1], &reason)) {
+            if (error) *error = TencentFailure(reason ?: @"腾讯云语音识别配置无效，请检查 AppID、SecretID 与 SecretKey。");
+            return nil;
+        }
+        NSString *url = [[NSString alloc] initWithBytes:_tencentProtocol.url().data()
+                                                  length:_tencentProtocol.url().size()
+                                                encoding:NSUTF8StringEncoding];
+        NSURLComponents *components = [NSURLComponents componentsWithString:url];
+        if (![components.scheme.lowercaseString isEqual:@"wss"] ||
+            ![components.host.lowercaseString isEqual:@"asr.cloud.tencent.com"] ||
+            components.user || components.password || components.fragment ||
+            ![components.path hasPrefix:@"/asr/v2/"] ||
+            (components.port && components.port.integerValue != 443)) {
+            if (error) *error = TencentFailure(@"腾讯云语音识别配置无效，请检查 AppID、SecretID 与 SecretKey。");
+            return nil;
+        }
+        NSURL *requestURL = components.URL;
+#ifdef MSIME_TENCENT_VOICE_TESTING
+        // 官方签名地址已经校验通过；只有测试编译才允许把它换成 127.0.0.1 的 ws 回环地址。
+        if (MSIMETencentVoiceTestEndpoint) {
+            NSURLComponents *loopback = [NSURLComponents componentsWithURL:MSIMETencentVoiceTestEndpoint
+                                                    resolvingAgainstBaseURL:NO];
+            if (![loopback.scheme.lowercaseString isEqual:@"ws"] || !loopback.port ||
+                ![@[@"127.0.0.1", @"localhost", @"::1"] containsObject:loopback.host.lowercaseString] ||
+                loopback.user || loopback.password || loopback.fragment) {
+                if (error) *error = TencentFailure(@"腾讯云语音识别配置无效，请检查 AppID、SecretID 与 SecretKey。");
+                return nil;
+            }
+            requestURL = loopback.URL;
+        }
+#endif
+        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:requestURL];
+        request.timeoutInterval = 30;
+        request.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+        _request = [request copy];
+        _outbox = [NSMutableArray array];
+        return self;
+    }
     NSMutableDictionary *snapshot = [NSMutableDictionary dictionary];
     for (NSString *key in @[@"asr_endpoint", @"asr_token", @"asr_app_key", @"asr_resource_id",
         @"doubao_auth_mode", @"doubao_boosting_table_id"]) {
@@ -199,7 +333,7 @@ BOOL ParseResponse(NSData *message, DoubaoResponse *response) {
     _initialPacket = StartFrame(flags[0], flags[1], flags[2], snapshot[@"doubao_boosting_table_id"]);
     if (!_initialPacket) { if (error) *error = DoubaoFailure(); return nil; }
     _request = [request copy];
-    _packets = [NSMutableArray array];
+    _outbox = [NSMutableArray array];
     _sequence = 2;
     return self;
 }
@@ -208,7 +342,9 @@ BOOL ParseResponse(NSData *message, DoubaoResponse *response) {
     if (final) {
         _done = YES;
         _result = nil;
-        [_packets removeAllObjects]; _pending.clear(); _queuedBytes = 0;
+        [_outbox removeAllObjects]; _pending.clear(); _queuedBytes = 0;
+        _tencentEndMessage = nil; _request = nil;
+        _tencentEndSending = NO; _tencentFinalPending = NO; _tencentPendingFinalText = nil;
         [_socket cancelWithCloseCode:NSURLSessionWebSocketCloseCodeNormalClosure reason:nil];
         [_session invalidateAndCancel]; _socket = nil; _session = nil;
     }
@@ -220,11 +356,90 @@ BOOL ParseResponse(NSData *message, DoubaoResponse *response) {
         if (result) result(text, final, error);
     });
 }
+- (BOOL)recordingLimitReached {
+    @synchronized(self) { return _recordingLimitReached; }
+}
 // Whether the websocket upgrade completed: a message has arrived, or the task holds the 101 answer. A refused connection has no response and a rejected upgrade (a wrong key is answered 401) has another status, and both are the connection failure Windows reports.
 - (BOOL)socketOpened {
     if (_opened) return YES;
     NSHTTPURLResponse *response = (NSHTTPURLResponse *)_socket.response;
     return [response isKindOfClass:NSHTTPURLResponse.class] && response.statusCode == 101;
+}
+// 建连后必须在这个时间内读到业务握手；之后才允许发送任何音频。
+- (void)tencentHandshakeDeadline {
+    __weak MSIMEDoubaoVoiceRequest *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kTencentHandshakeSeconds * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        MSIMEDoubaoVoiceRequest *owner = weakSelf;
+        if (!owner) return;
+        @synchronized(owner) {
+            if (owner->_done || owner->_cancelled || !owner->_tencent || owner->_handshakeReceived) return;
+            [owner deliver:nil final:YES
+                     error:TencentFailure(@"腾讯云语音识别连接或握手超时，请重试。")];
+        }
+    });
+}
+- (void)handleTencentMessage:(NSURLSessionWebSocketMessage *)message {
+    if (message.type != NSURLSessionWebSocketMessageTypeString) {
+        [self deliver:nil final:YES error:TencentFailure(@"腾讯云语音识别返回了无法解析的数据。")];
+        return;
+    }
+    msime::voice::TencentASRMessage decoded;
+    NSString *reason = nil;
+    if (!_tencentProtocol.decode(message.string, &decoded, &reason)) {
+        [self deliver:nil final:YES
+                 error:TencentFailure(reason ?: @"腾讯云语音识别返回了无法解析的数据。")];
+        return;
+    }
+    if (decoded.has_error_code) {
+        [self deliver:nil final:YES
+                 error:TencentFailure(msime::voice::MSIMETencentServiceErrorText(decoded.error_code))];
+        return;
+    }
+    if (!_handshakeReceived) {
+        // 第一帧必须是 code=0 的业务握手；结果帧、final 或坏信封都不能让音频先发出去。
+        if (!decoded.handshake || decoded.last) {
+            [self deliver:nil final:YES
+                     error:TencentFailure(@"腾讯云语音识别没有完成握手，请检查服务设置。")];
+            return;
+        }
+        _handshakeReceived = YES;
+        [self pump];
+        [self receive];
+        return;
+    }
+    if (decoded.handshake && !decoded.last) {
+        [self receive];
+        return;
+    }
+    if (decoded.last) {
+        // 只有 end 已经交给服务端后收到的 final 才算正常结束；提前结束绝不把 partial 当最终结果。
+        if (!_tencentEndSent) {
+            [self deliver:nil final:YES
+                     error:TencentFailure(@"腾讯云语音识别在收到结束标记前提前结束。")];
+            return;
+        }
+        NSString *text = [[NSString alloc] initWithBytes:decoded.text.data()
+                                                  length:decoded.text.size()
+                                                encoding:NSUTF8StringEncoding] ?: @"";
+        // end 已经交给 sendMessage，但发送完成回调可能还没回来。远端可以先回 final：先记下，
+        // 等这次发送确认成功后再提交；发送报错时仍走失败路径，不能把 final 当成功。
+        if (_tencentEndSending) {
+            _tencentFinalPending = YES;
+            _tencentPendingFinalText = [text copy];
+            return;
+        }
+        [self deliver:text final:YES error:nil];
+        return;
+    }
+    NSString *text = [[NSString alloc] initWithBytes:decoded.text.data()
+                                              length:decoded.text.size()
+                                            encoding:NSUTF8StringEncoding] ?: @"";
+    if (text.length && ![text isEqual:_lastText]) {
+        _lastText = text;
+        [self deliver:text final:NO error:nil];
+    }
+    [self receive];
 }
 - (void)receive {
     __weak MSIMEDoubaoVoiceRequest *weakSelf = self;
@@ -234,11 +449,24 @@ BOOL ParseResponse(NSData *message, DoubaoResponse *response) {
         @synchronized(owner) {
             if (owner->_done || owner->_cancelled) return;
             if (error) {
+                if (owner->_tencent) {
+                    NSString *detail = owner->_handshakeReceived
+                        ? @"腾讯云语音识别连接中断，请重试。"
+                        : ([owner socketOpened]
+                            ? @"腾讯云语音识别握手失败，请检查服务设置。"
+                            : @"无法连接腾讯云语音识别。请检查网络和凭据。");
+                    [owner deliver:nil final:YES error:TencentFailure(detail)];
+                    return;
+                }
                 [owner deliver:nil final:YES error:[owner socketOpened] ? DoubaoFailure()
                     : DoubaoFailure(MSIMEDoubaoFailureMessage(MSIMEDoubaoFailureConnect, owner->_legacyAuth, 0))];
                 return;
             }
             owner->_opened = YES;
+            if (owner->_tencent) {
+                [owner handleTencentMessage:message];
+                return;
+            }
             if (message.type != NSURLSessionWebSocketMessageTypeData) {
                 [owner deliver:nil final:YES error:DoubaoFailure()]; return;
             }
@@ -264,48 +492,194 @@ BOOL ParseResponse(NSData *message, DoubaoResponse *response) {
     }];
 }
 - (void)pump {
-    if (_sending || _done || _cancelled || !_packets.count) return;
-    NSData *data = _packets.firstObject;
-    [_packets removeObjectAtIndex:0];
+    if (_sending || _done || _cancelled || !_outbox.count) return;
+    if (_tencent && !_handshakeReceived) return;
+    NSURLSessionWebSocketMessage *message = _outbox.firstObject;
+    // 腾讯的裸 PCM 按单调时钟不早于 200 ms 一帧发出；握手前积压的音频也按实时节奏排空，
+    // 不会一次冲进服务端触发限流。结束文本不参与节拍，紧跟末包 PCM。
+    if (_tencent && message.type == NSURLSessionWebSocketMessageTypeData) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!_tencentPacingStarted) {
+            _tencentPacingStarted = YES;
+            _tencentNextSend = now;
+        }
+        if (now < _tencentNextSend) {
+            if (_tencentPumpScheduled) return;
+            _tencentPumpScheduled = YES;
+            const auto delay = std::chrono::duration_cast<std::chrono::nanoseconds>(_tencentNextSend - now).count();
+            __weak MSIMEDoubaoVoiceRequest *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)delay),
+                           dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                MSIMEDoubaoVoiceRequest *owner = weakSelf;
+                if (!owner) return;
+                @synchronized(owner) {
+                    if (owner->_done || owner->_cancelled) return;
+                    owner->_tencentPumpScheduled = NO;
+                    [owner pump];
+                }
+            });
+            return;
+        }
+        // 下一包锚在上一包的应发时刻，而不是本次真正开始的时刻：定时器晚到只平移一次、
+        // 不逐包累积；落后超过一包时从当前时刻重排，不连续补发。
+        const auto following = _tencentNextSend + std::chrono::milliseconds(200);
+        _tencentNextSend = following >= now - std::chrono::milliseconds(200)
+            ? following : now + std::chrono::milliseconds(200);
+    }
+    [_outbox removeObjectAtIndex:0];
     _sending = YES;
-    if (_finishing && !_packets.count) _finalDispatched = YES;
+    if (!_tencent && _finishing && !_outbox.count) _finalDispatched = YES;
+    // 结束文本一旦交给 sendMessage，就允许服务端回 final；final 先到也要等这次发送的完成
+    // 回调，发送失败仍会走错误路径。
+    if (_tencent && message == _tencentEndMessage) {
+        _tencentEndSent = YES;
+        _tencentEndSending = YES;
+    }
     __weak MSIMEDoubaoVoiceRequest *weakSelf = self;
-    [_socket sendMessage:[[NSURLSessionWebSocketMessage alloc] initWithData:data] completionHandler:^(NSError *error) {
+    [_socket sendMessage:message completionHandler:^(NSError *error) {
         MSIMEDoubaoVoiceRequest *owner = weakSelf;
         if (!owner) return;
-        @synchronized(owner) {
-            if (owner->_done || owner->_cancelled) return;
-            owner->_sending = NO;
-            owner->_queuedBytes -= data.length;
-            if (!error) { [owner pump]; return; }
-            // Windows names the two failures before any audio moves: a socket that never opened, and an opening request that could not be sent over one that did. A later audio send failing is left to the generic message, as Windows shows none of its own.
-            NSString *detail = nil;
-            if (![owner socketOpened]) detail = MSIMEDoubaoFailureMessage(MSIMEDoubaoFailureConnect, owner->_legacyAuth, 0);
-            else if (data == owner->_initialPacket) detail = MSIMEDoubaoFailureMessage(MSIMEDoubaoFailureHandshake, owner->_legacyAuth, 0);
-            [owner deliver:nil final:YES error:DoubaoFailure(detail)];
+#ifdef MSIME_TENCENT_VOICE_TESTING
+        if (owner->_tencent && message == owner->_tencentEndMessage &&
+            MSIMETencentVoiceTestEndSendDelay > 0) {
+            const NSTimeInterval delay = MSIMETencentVoiceTestEndSendDelay;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                MSIMEDoubaoVoiceRequest *delayed = weakSelf;
+                if (delayed) [delayed finishSendOfMessage:message error:error];
+            });
+            return;
         }
+#endif
+        [owner finishSendOfMessage:message error:error];
     }];
 }
+- (void)finishSendOfMessage:(NSURLSessionWebSocketMessage *)message error:(NSError *)error {
+    @synchronized(self) {
+        if (_done || _cancelled) return;
+        _sending = NO;
+        _queuedBytes -= MessageLength(message);
+        if (_tencent && message == _tencentEndMessage) {
+            _tencentEndSending = NO;
+            if (error) {
+                [self deliver:nil final:YES
+                        error:TencentFailure(@"腾讯云语音识别连接中断，请重试。")];
+                return;
+            }
+            if (_tencentFinalPending) {
+                NSString *text = _tencentPendingFinalText;
+                _tencentFinalPending = NO;
+                _tencentPendingFinalText = nil;
+                [self deliver:text final:YES error:nil];
+                return;
+            }
+        }
+        if (!error) { [self pump]; return; }
+        // 与 Windows 一致：任何音频发出之前的两种失败（连接没建立、开头发送没写成功）单独措辞；
+        // 之后的音频发送失败交给通用提示，Windows 没有自己的说法。
+        NSString *detail = nil;
+        if (_tencent) {
+            detail = _handshakeReceived
+                ? @"腾讯云语音识别连接中断，请重试。"
+                : ([self socketOpened]
+                    ? @"腾讯云语音识别握手失败，请检查服务设置。"
+                    : @"无法连接腾讯云语音识别。请检查网络和凭据。");
+            [self deliver:nil final:YES error:TencentFailure(detail)];
+            return;
+        }
+        if (![self socketOpened]) detail = MSIMEDoubaoFailureMessage(MSIMEDoubaoFailureConnect, _legacyAuth, 0);
+        else if (message == _initialMessage) detail = MSIMEDoubaoFailureMessage(MSIMEDoubaoFailureHandshake, _legacyAuth, 0);
+        [self deliver:nil final:YES error:DoubaoFailure(detail)];
+    }
+}
+
 - (BOOL)startWithResult:(MSIMEDoubaoResult)result error:(NSError **)error {
     @synchronized(self) {
-        if (_started || _cancelled || !result) { if (error) *error = DoubaoFailure(); return NO; }
+        if (_started || _cancelled || !result) {
+            if (error) *error = _tencent ? TencentFailure() : DoubaoFailure();
+            return NO;
+        }
         _started = YES; _result = [result copy];
         NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
         configuration.HTTPCookieStorage = nil; configuration.URLCredentialStorage = nil; configuration.URLCache = nil;
-        // No whole-session budget. The old 100 s one was sized for a 60 s recording, while MSIME-Windows streams for as long as the user records and bounds only individual network operations; a fixed session length cut dictation off while the user was still speaking. The 30 s request timeout stays, and a finished stream still has its own deadline in finishWithError:.
-        configuration.timeoutIntervalForRequest = 30;
+        // 不设整段会话预算：旧的 100 秒是按 60 秒录音定的，而 Windows 是录多久就流多久、只限制单次
+        // 网络操作，固定会话长度会在用户还在说话时切断听写。腾讯云在静音期不下发任何帧，读超时不能
+        // 按 30 秒算，这里放宽到覆盖 300 秒录音；握手和收尾各有自己的期限，豆包保持 30 秒。
+        configuration.timeoutIntervalForRequest = _tencent ? 600 : 30;
         _session = [NSURLSession sessionWithConfiguration:configuration delegate:[MSIMEDoubaoSocketPolicy new] delegateQueue:nil];
         _socket = [_session webSocketTaskWithRequest:_request];
         _socket.maximumMessageSize = kDoubaoResponseLimit;
         [_socket resume];
-        [_packets addObject:_initialPacket]; _queuedBytes = _initialPacket.length;
+        if (_tencent) {
+            // 腾讯先等业务握手，握手前不发送任何开包、音频或结束标记。
+            [self tencentHandshakeDeadline];
+            [self receive];
+            return YES;
+        }
+        _initialMessage = [[NSURLSessionWebSocketMessage alloc] initWithData:_initialPacket];
+        [_outbox addObject:_initialMessage]; _queuedBytes = _initialPacket.length;
         [self receive]; [self pump];
         return YES;
     }
 }
 - (BOOL)appendPCM:(NSData *)pcm error:(NSError **)error {
     @synchronized(self) {
-        if (!_started || _done || _cancelled || _finishing) { if (error) *error = DoubaoFailure(); return NO; }
+        if (!_started || _done || _cancelled || _finishing) {
+            if (error) *error = _tencent ? TencentFailure() : DoubaoFailure();
+            return NO;
+        }
+        if (_tencent) {
+            if (!pcm.length || pcm.length % sizeof(float)) {
+                if (error) *error = TencentFailure(@"腾讯云语音识别收到的录音格式无效。");
+                [self deliver:nil final:YES error:TencentFailure(@"腾讯云语音识别收到的录音格式无效。")];
+                return NO;
+            }
+            if (_tencentSamples >= msime::voice::kTencentASRMaximumSamples) {
+                _recordingLimitReached = YES;
+                return YES;
+            }
+            const std::size_t total = pcm.length / sizeof(float);
+            const std::size_t remaining = msime::voice::kTencentASRMaximumSamples - _tencentSamples;
+            const std::size_t accepted = std::min(total, remaining);
+            if (!accepted) {
+                _recordingLimitReached = YES;
+                return YES;
+            }
+            try {
+                const auto *input = static_cast<const float *>(pcm.bytes);
+                std::vector<float> samples(accepted);
+                for (std::size_t index = 0; index < accepted; ++index) {
+                    if (!std::isfinite(input[index]) || std::fabs(input[index]) > 1)
+                        throw std::invalid_argument("pcm");
+                    samples[index] = input[index];
+                }
+                _pending.insert(_pending.end(), samples.begin(), samples.end());
+                _tencentSamples += accepted;
+                if (_tencentSamples >= msime::voice::kTencentASRMaximumSamples)
+                    _recordingLimitReached = YES;
+                std::size_t offset = 0;
+                while (_pending.size() - offset >= msime::voice::kTencentASRChunkSamples) {
+                    NSData *packet = TencentPCM(_pending.data() + offset,
+                        msime::voice::kTencentASRChunkSamples);
+                    if (!packet) throw std::invalid_argument("pcm");
+                    _queuedBytes += packet.length;
+                    if (_queuedBytes > kTencentQueuedBytesLimit) throw TencentBackpressure();
+                    [_outbox addObject:[[NSURLSessionWebSocketMessage alloc] initWithData:packet]];
+                    offset += msime::voice::kTencentASRChunkSamples;
+                }
+                _pending.erase(_pending.begin(), _pending.begin() + offset);
+                [self pump];
+                return YES;
+            } catch (const TencentBackpressure &) {
+                if (error) *error = TencentFailure(@"网络发送过慢，连接中断，请重试。");
+                [self deliver:nil final:YES error:TencentFailure(@"网络发送过慢，连接中断，请重试。")];
+                return NO;
+            } catch (const std::exception &) {
+                if (error) *error = TencentFailure(@"腾讯云语音识别收到的录音格式无效。");
+                [self deliver:nil final:YES error:TencentFailure(@"腾讯云语音识别收到的录音格式无效。")];
+                return NO;
+            }
+        }
         try {
             if (!pcm.length || pcm.length % sizeof(float))
                 throw std::invalid_argument("size");
@@ -318,8 +692,10 @@ BOOL ParseResponse(NSData *message, DoubaoResponse *response) {
                 NSData *packet = AudioFrame(_pending.data() + offset, kDoubaoChunkSamples, _sequence++, false);
                 if (!packet) throw std::invalid_argument("pcm");
                 _queuedBytes += packet.length;
+                // 豆包保持原有分类，TencentBackpressure 只属于腾讯分支。
                 if (_queuedBytes > kDoubaoQueuedBytesLimit) throw std::invalid_argument("backpressure");
-                [_packets addObject:packet]; offset += kDoubaoChunkSamples;
+                [_outbox addObject:[[NSURLSessionWebSocketMessage alloc] initWithData:packet]];
+                offset += kDoubaoChunkSamples;
             }
             _pending.erase(_pending.begin(), _pending.begin() + offset);
             [self pump]; return YES;
@@ -330,13 +706,56 @@ BOOL ParseResponse(NSData *message, DoubaoResponse *response) {
 }
 - (BOOL)finishWithError:(NSError **)error {
     @synchronized(self) {
-        if (!_started || _done || _cancelled || _finishing) { if (error) *error = DoubaoFailure(); return NO; }
+        if (!_started || _done || _cancelled || _finishing) {
+            if (error) *error = _tencent ? TencentFailure() : DoubaoFailure();
+            return NO;
+        }
         _finishing = YES;
+        if (_tencent) {
+            // 先把不足 200 ms 的末包排进队列，再追加文本结束帧；没有任何音频时只发结束帧。
+            if (!_pending.empty()) {
+                NSData *tail = TencentPCM(_pending.data(), _pending.size());
+                if (!tail) {
+                    if (error) *error = TencentFailure(@"腾讯云语音识别收到的录音格式无效。");
+                    [self deliver:nil final:YES error:TencentFailure(@"腾讯云语音识别收到的录音格式无效。")];
+                    return NO;
+                }
+                _queuedBytes += tail.length;
+                if (_queuedBytes > kTencentQueuedBytesLimit) {
+                    NSString *message = @"网络发送过慢，连接中断，请重试。";
+                    if (error) *error = TencentFailure(message);
+                    [self deliver:nil final:YES error:TencentFailure(message)];
+                    return NO;
+                }
+                [_outbox addObject:[[NSURLSessionWebSocketMessage alloc] initWithData:tail]];
+                _pending.clear();
+            }
+            NSString *end = [[NSString alloc] initWithBytes:msime::voice::kTencentASREndMessage.data()
+                                                     length:msime::voice::kTencentASREndMessage.size()
+                                                   encoding:NSUTF8StringEncoding];
+            _tencentEndMessage = [[NSURLSessionWebSocketMessage alloc] initWithString:end];
+            [_outbox addObject:_tencentEndMessage];
+            _queuedBytes += MessageLength(_tencentEndMessage);
+            [self pump];
+            __weak MSIMEDoubaoVoiceRequest *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kTencentFinalSeconds * NSEC_PER_SEC)),
+                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                MSIMEDoubaoVoiceRequest *owner = weakSelf;
+                if (!owner) return;
+                @synchronized(owner) {
+                    if (!owner->_done && !owner->_cancelled)
+                        [owner deliver:nil final:YES
+                                 error:TencentFailure(@"腾讯云语音识别等待最终结果超时，请重试。")];
+                }
+            });
+            return YES;
+        }
         NSData *packet = AudioFrame(_pending.data(), _pending.size(), _sequence, true);
         if (!packet) {
             if (error) *error = DoubaoFailure(); [self deliver:nil final:YES error:DoubaoFailure()]; return NO;
         }
-        [_packets addObject:packet]; _queuedBytes += packet.length; _pending.clear(); [self pump];
+        [_outbox addObject:[[NSURLSessionWebSocketMessage alloc] initWithData:packet]];
+        _queuedBytes += packet.length; _pending.clear(); [self pump];
         __weak MSIMEDoubaoVoiceRequest *weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             MSIMEDoubaoVoiceRequest *owner = weakSelf;
@@ -351,7 +770,9 @@ BOOL ParseResponse(NSData *message, DoubaoResponse *response) {
         _cancelled = YES; _done = YES; _result = nil;
         [_socket cancelWithCloseCode:NSURLSessionWebSocketCloseCodeGoingAway reason:nil];
         [_session invalidateAndCancel]; _socket = nil; _session = nil;
-        [_packets removeAllObjects]; _pending.clear(); _queuedBytes = 0;
+        [_outbox removeAllObjects]; _pending.clear(); _queuedBytes = 0;
+        _tencentEndMessage = nil; _request = nil;
+        _tencentEndSending = NO; _tencentFinalPending = NO; _tencentPendingFinalText = nil;
     }
 }
 - (void)dealloc { [self cancel]; }

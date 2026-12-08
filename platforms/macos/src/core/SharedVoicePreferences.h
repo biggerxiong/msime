@@ -103,6 +103,8 @@ static inline NSDictionary *MSIMEVoicePreferencesFromDefaults(NSUserDefaults *de
         @"asr_model": @"MSIMEClientVoiceASRModel",
         @"asr_model_path": @"MSIMEClientVoiceASRModelPath",
         @"asr_token": @"MSIMEClientVoiceASRToken",
+        @"tencent_app_id": @"MSIMEClientVoiceTencentAppID",
+        @"tencent_secret_id": @"MSIMEClientVoiceTencentSecretID",
         @"capture_backend": @"MSIMEClientVoiceCaptureBackend",
         @"capture_device": @"MSIMEClientVoiceCaptureDevice",
         @"commit_mode": @"MSIMEClientVoiceCommitMode",
@@ -157,6 +159,31 @@ static inline NSDictionary *MSIMEVoicePreferencesFromDefaults(NSUserDefaults *de
     return [voice copy];
 }
 
+// 冻结的 AppKit 回退页在已选腾讯云时只读识别参数：腾讯凭据和识别参数归独立窗口，回退页只保存
+// 润色与录音设备。这里列出它此时拥有的共享 voice_input 字段，通知和局部快照都以这份清单为准，
+// 免得把整组本机语音再写进共享文档、覆盖独立窗口刚保存的 ASR 与腾讯凭据。
+static inline NSArray<NSString *> *MSIMEVoiceReadOnlyTencentPreferenceFields(void) {
+    return @[@"polish_enabled", @"polish_endpoint", @"polish_model", @"polish_token",
+             @"polish_tokens", @"polish_prompt_id", @"polish_prompt_custom_1",
+             @"polish_prompt_custom_2", @"polish_prompt_custom_3", @"capture_backend",
+             @"capture_device"];
+}
+
+// 从本机默认值截取共享 voice_input 的一部分字段。字段不在快照里时省略，合并时保留文档原值；
+// 调用方只能传入本次保存真正拥有的字段。
+static inline NSDictionary *MSIMEVoicePreferencesFromDefaultsForFields(NSUserDefaults *defaults,
+                                                                        NSArray<NSString *> *fields) {
+    if (![fields isKindOfClass:NSArray.class]) return @{};
+    NSDictionary *voice = MSIMEVoicePreferencesFromDefaults(defaults);
+    NSMutableDictionary *selected = [NSMutableDictionary dictionary];
+    for (NSString *field in fields) {
+        if (![field isKindOfClass:NSString.class]) continue;
+        id value = voice[field];
+        if (value != nil) selected[field] = value;
+    }
+    return [selected copy];
+}
+
 // Adapt shared settings to the legacy native consumers. Missing or malformed
 // fields preserve local values; explicit false and empty strings clear them.
 // Reloading settings must not restart an active recording or emit save events.
@@ -167,6 +194,7 @@ static inline BOOL MSIMEApplySharedVoicePreferences(id voice, NSUserDefaults *de
         @"language": @"Language",
         @"asr_provider": @"ASRProvider", @"asr_endpoint": @"ASREndpoint",
         @"asr_model": @"ASRModel", @"asr_model_path": @"ASRModelPath", @"asr_token": @"ASRToken",
+        @"tencent_app_id": @"TencentAppID", @"tencent_secret_id": @"TencentSecretID",
         @"capture_backend": @"CaptureBackend", @"capture_device": @"CaptureDevice",
         @"commit_mode": @"CommitMode",
         @"asr_app_key": @"DoubaoAppKey", @"asr_resource_id": @"DoubaoResourceID",

@@ -28,7 +28,10 @@ class Handler(socketserver.StreamRequestHandler):
     if line==b'\r\n': break
     if not line: return
     k,v=line.decode('ascii').split(':',1); headers[k.lower()]=v.strip()
-   if headers.get('x-msime-synthetic')!='allowed': return
+   if path=='/text-roundtrip':
+    # 腾讯云控制消息不带自定义认证头；这个路径只接受空头，其他路径仍用原夹具头。
+    if 'x-msime-synthetic' in headers: return
+   elif headers.get('x-msime-synthetic')!='allowed': return
    if path=='/redirect':
     self.wfile.write(b'HTTP/1.1 302 Found\r\nLocation: wss://127.0.0.1:9/forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'); return
    accept=base64.b64encode(hashlib.sha1((headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest())
@@ -36,6 +39,25 @@ class Handler(socketserver.StreamRequestHandler):
    if path=='/oversize': self.frame(2,b'x'*1048577); return
    if path=='/text': self.frame(1,b'synthetic text'); return
    if path=='/close': self.frame(8,b'\x03\xe8'); return
+   if path=='/text-roundtrip':
+    while True:
+     opcode,data=self.read_frame()
+     if opcode is None or opcode==8: return
+     if opcode==10: continue
+     if opcode!=1: raise ValueError('synthetic client must send text on this path')
+     # 两个切点都落在 UTF-8 续字节上，确保分片真的切开多字节字符而不是只切在字符边界。
+     inside=[index for index in range(1,len(data)) if data[index]&0xC0==0x80]
+     if len(inside)>=2:
+      first,second=inside[0],inside[-1]
+     elif inside:
+      first=second=inside[0]
+     else:
+      first=max(1,min(len(data)-1,len(data)//3)) if len(data)>1 else 0
+      second=max(first,min(len(data)-1,len(data)*2//3)) if len(data)>1 else 0
+     self.frame(1,data[:first],False)
+     self.frame(9,b'synthetic text ping')
+     self.frame(0,data[first:second],False)
+     self.frame(0,data[second:])
    while True:
     opcode,data=self.read_frame()
     if opcode is None or opcode==8: return
