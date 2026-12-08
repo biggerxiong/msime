@@ -220,7 +220,7 @@ void MSIMESetTencentVoiceTestEndSendDelay(NSTimeInterval seconds) { MSIMETencent
         NSString *secretKey = trimmed(options[@"asr_token"] ?: @"");
         NSString *model = trimmed(options[@"asr_model"] ?: @"");
         if (!appID.length || !secretID.length || !secretKey.length) {
-            if (error) *error = TencentFailure(@"腾讯云语音识别缺少 AppID、SecretID 或 SecretKey，请先在「腾讯云语音识别…」中填写。");
+            if (error) *error = TencentFailure(@"腾讯云语音识别缺少 AppID、SecretID 或 SecretKey，请先在设置的「语音输入」里把「识别服务」选为「腾讯云 · 混元」并填写。");
             return nil;
         }
         bool flags[] = {true, true};

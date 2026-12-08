@@ -13,16 +13,15 @@ export function isTencentAsrProvider(provider: string | undefined): boolean {
   return provider === TENCENT_ASR_PROVIDER_ID;
 }
 
-/** 腾讯云语音只在原生入口配置：共享页按当前宿主指出该去哪里改，不给凭据输入框。 */
-export function tencentAsrPlatformHint(platform: {
-  macos?: boolean;
-  harmony?: boolean;
-  linux?: boolean;
-}): string {
-  if (platform.macos) return "腾讯云语音在输入法菜单的「腾讯云语音识别…」中配置";
-  if (platform.harmony) return "腾讯云语音在设置顶部的「腾讯云语音」中配置";
-  if (platform.linux) return "腾讯云语音由私有 voice-provider.json 中的语音服务配置";
-  return "腾讯云语音在原生语音设置中配置";
+/** 腾讯云 SecretKey 同时写平坦值和 `asr_tokens.tencent`。macOS 录音只读分槽，不借用别的服务留下的平坦值。 */
+export function tencentSecretKeyUpdate(
+  slots: TokenMap | undefined,
+  secretKey: string,
+): { asr_token: string; asr_tokens: TokenMap } {
+  const asr_tokens: TokenMap = { ...slots };
+  if (secretKey) asr_tokens[TENCENT_ASR_PROVIDER_ID] = secretKey;
+  else delete asr_tokens[TENCENT_ASR_PROVIDER_ID];
+  return { asr_token: secretKey, asr_tokens };
 }
 
 // 公开数组保留历史顺序；新增服务随后追加，显示选择器仍遵循 Rust 目录顺序。
@@ -37,8 +36,7 @@ const serviceProviderOrder = [
 ];
 export const ASR_SERVICE_PROVIDER_IDS: readonly string[] = voiceProviderCatalog.asr
   .map(({ id }) => id)
-  // 腾讯云使用 AppID、SecretID、SecretKey 三项凭据，共享 React 不提供输入框或通用测试入口，
-  // 因此即使目录里出现它，也不进入按 API Token 请求的服务列表。
+  // 腾讯云是三项凭据，不走按单个 API Token 发 HTTP 的通用服务列表；下拉框仍从目录列出它。
   .filter((id) => id !== TENCENT_ASR_PROVIDER_ID)
   .sort((left, right) => {
     const rank = (id: string) => {
@@ -84,6 +82,8 @@ export function asrProviderUpdate(
   },
 ) {
   const defaults = ASR_PROVIDER_DEFAULTS[provider];
+  const enteringTencent =
+    isTencentAsrProvider(provider) && !isTencentAsrProvider(current.asr_provider);
   const leavingTencent =
     isTencentAsrProvider(current.asr_provider) && provider !== TENCENT_ASR_PROVIDER_ID;
   const swapped = swapTokenSlot(
@@ -108,8 +108,13 @@ export function asrProviderUpdate(
     update.asr_token = "";
     delete update.asr_tokens[provider];
   }
-  // 与 Rust `provider_update` 的 leaving_tencent 一致：腾讯只认自己的固定地址和模型，
+  // 与 Rust `provider_update` 一致：进入腾讯云时强制官方地址和目录默认模型，
   // 离开时直接写目标服务的默认值；目标不需要地址（本地、系统、自定义或未知）就清空。
+  if (enteringTencent) {
+    update.asr_endpoint = defaults?.endpoint ?? "wss://asr.cloud.tencent.com/asr/v2";
+    update.asr_model = defaults?.model ?? "Hy-ASR-3.0-preview";
+    return update;
+  }
   if (leavingTencent) {
     update.asr_endpoint = defaults?.endpoint ?? "";
     update.asr_model = defaults?.model ?? "";

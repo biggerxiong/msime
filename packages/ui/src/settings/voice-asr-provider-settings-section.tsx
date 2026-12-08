@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { VoiceInputPreferences } from "../index";
 import { defaultVoiceInput, voiceAsrTokenLabel } from "./voice-input-defaults";
 import { ASR_PROVIDER_DEFAULTS, isTencentAsrProvider } from "../voice/voice-providers";
+import { TencentAsrSettingsRows } from "./tencent-asr-settings-rows";
 import { MoreOptions } from "../core/platform-controls";
 import { DoubaoAuthModeSection } from "./doubao-auth-mode-section";
 import { DoubaoResourceIdSection } from "./doubao-resource-id-section";
@@ -52,9 +53,27 @@ export function VoiceAsrProviderSettingsSection({
 }: VoiceAsrProviderSettingsSectionProps) {
   const provider = String(voiceInput.asr_provider ?? "");
   const isDoubao = provider === "doubao";
-  // 腾讯云的三项凭据和固定地址都在原生入口配置，共享页不画通用 Token、地址、模型或资源 ID。
-  if (!showProviderSettings || isTencentAsrProvider(provider) || (!serviceVoice && !isDoubao))
-    return null;
+  const tencent = isTencentAsrProvider(provider);
+  if (!showProviderSettings || (!serviceVoice && !isDoubao && !tencent)) return null;
+  // 腾讯云地址由共享层现签，不提供自定义地址；Linux 的三项凭据在旁边的语音凭据表单里。
+  if (tencent) {
+    return (
+      <>
+        <TencentAsrSettingsRows
+          voiceInput={voiceInput}
+          linux={linux}
+          models={ASR_PROVIDER_DEFAULTS[provider]?.models ?? []}
+          updateVoice={updateVoice}
+        />
+        {serviceVoice &&
+          providerPresetControls(
+            "识别服务",
+            ASR_PROVIDER_DEFAULTS[provider],
+            providerPresetClassName,
+          )}
+      </>
+    );
+  }
 
   // 豆包没有可选的识别模型，它的识别请求也不读 `asr_model`（macOS 的 DoubaoVoiceRequest 只取接口、密钥、App Key、资源 ID、鉴权方式和热词表），所以选豆包时不画这一行。
   const model = serviceVoice && !isDoubao && (

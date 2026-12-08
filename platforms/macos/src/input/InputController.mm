@@ -45,7 +45,6 @@
 #import "../voice/LocalVoiceRequest.h"
 #import "../voice/VoicePunctuation.h"
 #import "../voice/VoiceFailureMessages.h"
-#import "../voice/TencentVoiceSettingsWindow.h"
 #import "../core/SupportWindowController.h"
 #import "../backend/account/BackendAccountEntry.h"
 #import "../backend/core/BackendSelectionObservation.h"
@@ -5279,10 +5278,6 @@ static NSUInteger MSIMEAdaptiveHighlightIndex(NSArray<NSDictionary *> *entries, 
     NSMenuItem *groups = [[NSMenuItem alloc] initWithTitle:@"词库分组…" action:@selector(showDictionaryGroups:) keyEquivalent:@""];
     groups.target = self;
     [menu addItem:groups];
-    // 腾讯云混元要三项凭据，单独走原生小窗口；通用语音页保持冻结，不在这里搬整页。
-    NSMenuItem *tencentVoice = [[NSMenuItem alloc] initWithTitle:@"腾讯云语音识别…" action:@selector(showTencentVoiceSettings:) keyEquivalent:@""];
-    tencentVoice.target = self;
-    [menu addItem:tencentVoice];
     NSMenuItem *keyboard = [[NSMenuItem alloc] initWithTitle:@"水杉屏幕键盘…" action:@selector(showScreenKeyboard:) keyEquivalent:@""];
     keyboard.target = self;
     [menu addItem:keyboard];
@@ -6022,11 +6017,6 @@ static NSUInteger MSIMEAdaptiveHighlightIndex(NSArray<NSDictionary *> *entries, 
     (void)sender;
     [MSIMELocalTranslationWindow showForDirectory:_preferencesDirectory ?: [self runtimeOptions][@"preferences_directory"]];
 }
-- (void)showTencentVoiceSettings:(id)sender {
-    (void)sender;
-    [MSIMETencentVoiceSettingsWindow showForDirectory:
-        _preferencesDirectory ?: [self runtimeOptions][@"preferences_directory"]];
-}
 - (void)showVoiceSettings:(id)sender {
     (void)sender;
     MSIMEOpenDesktopSettings(MSIMEDesktopSettingsPage::Voice, NSWorkspace.sharedWorkspace, ^{
@@ -6611,7 +6601,7 @@ static NSUInteger MSIMEAdaptiveHighlightIndex(NSArray<NSDictionary *> *entries, 
             [voiceDefaults stringForKey:@"MSIMEClientVoiceTencentSecretID"], tencentToken,
             MSIMEVoiceProviderSocket() != nil)) {
         [self reportVoiceFailure:MSIMEVoiceFailureProvider
-            detail:@"腾讯云语音识别缺少 AppID、SecretID 或 SecretKey，请打开输入法菜单的「腾讯云语音识别…」填写。"];
+            detail:@"腾讯云语音识别缺少 AppID、SecretID 或 SecretKey，请在设置的「语音输入」里把「识别服务」选为「腾讯云 · 混元」并填写。"];
         return;
     }
     if (MSIMEVoiceASRTokenMissing(primaryProvider, primaryToken, MSIMEVoiceProviderSocket() != nil)) {

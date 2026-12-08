@@ -62,6 +62,18 @@ const voiceTabs = [
   { id: "recording", title: "录音行为" },
 ] as const;
 
+/** 腾讯云三项都在偏好里：缺一项算没填完整，Linux 的密钥不在偏好里，调用方先把 Linux 排除。 */
+function tencentServiceStatus(voiceInput: VoiceInputPreferences): string {
+  const appId = (voiceInput.tencent_app_id ?? "").trim();
+  const secretId = (voiceInput.tencent_secret_id ?? "").trim();
+  const secretKey =
+    (voiceInput.asr_token ?? "").trim() || (voiceInput.asr_tokens?.tencent ?? "").trim();
+  const filled = [appId, secretId, secretKey].filter((value) => value.length > 0).length;
+  if (filled === 0) return "未填写";
+  if (filled < 3) return "未填写完整";
+  return "已填写";
+}
+
 /** HarmonyOS 手机上豆包「服务配置」行的状态，与键盘的 `DoubaoCredentialPolicy` 同一套判断：密钥取当前框，空时取 `asr_tokens.doubao`；一项都没填时键盘用系统识别，填了一部分时键盘报缺项。 */
 export function doubaoServiceStatus(voiceInput: VoiceInputPreferences): string {
   const token = (voiceInput.asr_token ?? "").trim() || (voiceInput.asr_tokens?.doubao ?? "").trim();
@@ -84,8 +96,7 @@ export function desktopVoiceServiceStatus(
   if (localVoice) return voiceInput.asr_model_path ? "已选模型" : "未选模型";
   if (!serviceVoice || linux) return undefined;
   const provider = String(voiceInput.asr_provider ?? "");
-  // 腾讯云的 SecretKey 在原生入口保管，共享页不拿 asr_token 冒充“已填写/未填写”。
-  if (provider === "tencent") return undefined;
+  if (provider === "tencent") return tencentServiceStatus(voiceInput);
   if (provider === "doubao" && harmony) return doubaoServiceStatus(voiceInput);
   const token =
     (voiceInput.asr_token ?? "").trim() || (voiceInput.asr_tokens?.[provider] ?? "").trim();
@@ -251,7 +262,7 @@ export function VoiceSettingsContent({
   );
   const asrProviderSettings = asrProviderSettingsSection(false);
   const asrCredentialTest =
-    showCredentialTests && linuxPlatform && !tencentAsr
+    showCredentialTests && linuxPlatform && (tencentAsr || isAsrServiceProvider(asrProvider))
       ? credentialTestControl(
           "voice.asr",
           "测试语音识别配置",
@@ -332,7 +343,7 @@ export function VoiceSettingsContent({
     />
   );
   const asrCredentialVisible =
-    linuxPlatform && !tencentAsr && isAsrServiceProvider(voiceInput.asr_provider ?? "doubao");
+    linuxPlatform && (tencentAsr || isAsrServiceProvider(voiceInput.asr_provider ?? "doubao"));
   const doubaoOptionsProps = {
     linux: linuxPlatform,
     enableItn: voiceInput.doubao_enable_itn !== false,
@@ -439,8 +450,7 @@ export function VoiceSettingsContent({
   );
   const providerConfigVisible =
     (showVoiceProviderSettings &&
-      !tencentAsr &&
-      (serviceVoice || voiceInput.asr_provider === "doubao")) ||
+      (serviceVoice || voiceInput.asr_provider === "doubao" || tencentAsr)) ||
     localVoice ||
     asrCredentialVisible ||
     Boolean(asrCredentialTest);
@@ -468,7 +478,7 @@ export function VoiceSettingsContent({
     const punctuationSupported = voiceInput.asr_provider === "doubao";
     // 「服务配置」行右侧的状态：网络服务看有没有填密钥，本地识别看有没有选模型；系统识别不用配置，不画这一行。豆包是出厂选项，一项凭据都没填时键盘用的其实是系统识别，要照实说；填了一部分时键盘会报缺项，这里说没填完整。
     const serviceStatus = tencentAsr
-      ? undefined
+      ? tencentServiceStatus(voiceInput)
       : serviceVoice
         ? voiceInput.asr_provider === "doubao"
           ? doubaoServiceStatus(voiceInput)
@@ -488,18 +498,16 @@ export function VoiceSettingsContent({
           <div className={fullScreenSurface} role="dialog" aria-modal="true" aria-label="服务配置">
             <section className={fullScreenColumn}>
               <SettingsPageHeader title="服务配置" onBack={closePhoneService} level={2} />
-              {!tencentAsr && (
-                <GroupList title="识别服务">
-                  {asrProviderSettings}
-                  {doubaoOptionsVisible && (
-                    <MoreOptions>
-                      <DoubaoOptionsRows {...doubaoOptionsProps} punctuation={false} />
-                    </MoreOptions>
-                  )}
-                  {localModelSettings}
-                  {asrServiceTest}
-                </GroupList>
-              )}
+              <GroupList title="识别服务">
+                {asrProviderSettings}
+                {doubaoOptionsVisible && (
+                  <MoreOptions>
+                    <DoubaoOptionsRows {...doubaoOptionsProps} punctuation={false} />
+                  </MoreOptions>
+                )}
+                {localModelSettings}
+                {asrServiceTest}
+              </GroupList>
               {polish}
               {/* HarmonyOS 只认提示音总开关（`voice_cue_switches` 为 false），这一组随之不画；保留它给分别读开始、结束提示音的宿主。 */}
               {showVoiceCueSwitches && (
@@ -649,14 +657,12 @@ export function VoiceSettingsContent({
       </SettingsPageFieldset>
     );
   // 桌面主页面按输入法与录音行为分标签；服务配置仍在页内下钻，两边保持挂载以保留草稿。
-  const serviceStatus = tencentAsr
-    ? undefined
-    : desktopVoiceServiceStatus(voiceInput, {
-        serviceVoice,
-        localVoice,
-        linux: linuxPlatform,
-        harmony: harmonyPlatform,
-      });
+  const serviceStatus = desktopVoiceServiceStatus(voiceInput, {
+    serviceVoice,
+    localVoice,
+    linux: linuxPlatform,
+    harmony: harmonyPlatform,
+  });
   const recognitionResultRows = recognitionResult(false);
   const serviceGroups = providerConfigVisible || Boolean(polish);
   // 豆包的识别请求不读识别语言（macOS 的 DoubaoVoiceRequest 和 Windows 的 DoubaoAsrClient 都不发它），选豆包时不画这一行；值照旧保存、照旧上云。Linux 的豆包由单独运行的语音服务识别，HarmonyOS 的豆包没填凭据时改用系统识别，这两处照旧显示。

@@ -56,6 +56,7 @@ const REACHABLE = [
   "zhipu",
   "minimax",
   "custom",
+  "tencent",
 ];
 
 test("macOS system recognition is configurable without cloud ASR fields", async () => {
@@ -220,13 +221,9 @@ const tencentPreferences: Snapshot = {
   },
 };
 
-test("a stored Tencent provider shows the current item and keeps shared voice editing out", async () => {
-  const platforms = [
-    { platform: "macos", hint: /腾讯云语音识别…/ },
-    { platform: "linux", hint: /voice-provider\.json/ },
-    { platform: "harmony", hint: /设置顶部的「腾讯云语音」/ },
-  ] as const;
-  for (const { platform, hint } of platforms) {
+test("a stored Tencent provider is a normal recognition option with its own fields", async () => {
+  const platforms = ["macos", "linux", "harmony"] as const;
+  for (const platform of platforms) {
     const listVoiceCaptureDevices = vi
       .fn()
       .mockResolvedValue([{ backend: "default", id: "synthetic-mic", label: "合成麦克风" }]);
@@ -241,6 +238,7 @@ test("a stored Tencent provider shows the current item and keeps shared voice ed
           : {}),
       }),
       testApiCredential: vi.fn(),
+      providerCredentials: platform === "linux" ? credentialClient() : undefined,
       listVoiceCaptureDevices,
     });
 
@@ -248,13 +246,13 @@ test("a stored Tencent provider shows the current item and keeps shared voice ed
     expect(select.value).toBe("tencent");
     const current = Array.from(select.options).find((option) => option.value === "tencent");
     expect(current?.textContent).toBe("腾讯云 · 混元");
-    // 只补一个禁用的当前项，其他服务照旧可以切换。
-    expect(current?.disabled).toBe(true);
+    expect(current?.disabled).toBe(false);
     expect(
       Array.from(select.options).some((option) => option.value === "doubao" && !option.disabled),
     ).toBe(true);
     expect(screen.queryByRole("option", { name: /当前 HarmonyOS 版本不可用/ })).toBeNull();
-    expect(screen.getAllByText(hint).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/腾讯云语音识别…/)).toBeNull();
+    expect(screen.queryByText(/设置顶部的「腾讯云语音」/)).toBeNull();
     expect(screen.getByRole("switch", { name: "启用语音输入" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: "录音行为" }));
@@ -267,9 +265,20 @@ test("a stored Tencent provider shows the current item and keeps shared voice ed
     fireEvent.click(screen.getByRole("button", { name: "服务配置" }));
     expect(screen.queryByLabelText("识别 API Token")).toBeNull();
     expect(screen.queryByLabelText("识别接口地址")).toBeNull();
-    expect(screen.queryByLabelText("识别模型")).toBeNull();
-    expect(screen.queryByRole("button", { name: /测试.*识别配置/ })).toBeNull();
-    // 不相关的总开关和润色仍然可用。
+    expect(screen.getByLabelText("识别模型")).toBeTruthy();
+    if (platform === "linux") {
+      const credentials = screen.getByRole("group", { name: "语音识别凭据" });
+      expect(within(credentials).getByLabelText("腾讯云 AppID")).toBeTruthy();
+      expect(within(credentials).getByLabelText("腾讯云 SecretID")).toBeTruthy();
+      expect(within(credentials).getByLabelText("腾讯云 SecretKey")).toBeTruthy();
+      expect(within(credentials).getByRole("button", { name: "保存识别凭据" })).toBeTruthy();
+    } else {
+      expect(screen.queryByRole("group", { name: "语音识别凭据" })).toBeNull();
+      expect(screen.getByLabelText("腾讯云 AppID")).toBeTruthy();
+      expect(screen.getByLabelText("腾讯云 SecretID")).toBeTruthy();
+      expect(screen.getByLabelText("腾讯云 SecretKey")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "测试腾讯云识别配置" })).toBeTruthy();
+    }
     expect(screen.getByRole("switch", { name: "启用文本润色" })).toBeTruthy();
     cleanup();
   }
@@ -304,7 +313,7 @@ test("macOS switching away from Tencent keeps its IDs and token slot in the save
   });
 });
 
-test("Linux does not offer the shared voice credential form for Tencent", async () => {
+test("Linux offers the voice credential form for Tencent without a custom endpoint", async () => {
   mount({
     load: async () => tencentPreferences,
     host: testHost({ platform: "linux" }),
@@ -313,7 +322,11 @@ test("Linux does not offer the shared voice credential form for Tencent", async 
   });
   await openVoice();
   fireEvent.click(screen.getByRole("button", { name: "服务配置" }));
-  expect(screen.queryByRole("group", { name: "语音识别凭据" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "保存识别凭据" })).toBeNull();
+  const credentials = screen.getByRole("group", { name: "语音识别凭据" });
+  expect(within(credentials).getByRole("button", { name: "保存识别凭据" })).toBeTruthy();
+  expect(within(credentials).getByLabelText("腾讯云 AppID")).toBeTruthy();
+  expect(within(credentials).getByLabelText("腾讯云 SecretID")).toBeTruthy();
+  expect(within(credentials).getByLabelText("腾讯云 SecretKey")).toBeTruthy();
+  expect(within(credentials).queryByLabelText("识别接口地址")).toBeNull();
   expect(screen.queryByLabelText("识别 API Token")).toBeNull();
 });

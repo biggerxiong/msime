@@ -1,10 +1,5 @@
 import type { ReactNode } from "react";
 import { GroupList } from "../core/platform-controls";
-import {
-  TENCENT_ASR_PROVIDER_LABEL,
-  isTencentAsrProvider,
-  tencentAsrPlatformHint,
-} from "../voice/voice-providers";
 import { ASR_PROVIDER_OPTIONS } from "../voice/voice-provider-options";
 import {
   MOBILE_VOICE_LANGUAGES,
@@ -27,7 +22,7 @@ export interface VoiceInputCoreSectionProps {
   macos: boolean;
   harmony: boolean;
   android: boolean;
-  /** Linux 的识别凭据和腾讯云配置都在私有的语音服务文件里。 */
+  /** Linux 的三项识别凭据写在私有的语音服务文件里。 */
   linux?: boolean;
   /** 提供「Windows 系统识别」（SAPI 听写）。 */
   windows?: boolean;
@@ -59,14 +54,12 @@ export function VoiceInputServiceRows({
   harmony,
   android,
   windows = false,
-  linux = false,
   localVoiceAvailable,
   nativeVoicePlatform,
   harmonyUnsupportedAsr,
   onEnabledChange,
   onProviderChange,
 }: VoiceInputServiceRowsProps) {
-  const tencentProvider = isTencentAsrProvider(provider);
   return (
     <>
       <SwitchRow
@@ -82,19 +75,10 @@ export function VoiceInputServiceRows({
           options={ASR_PROVIDER_OPTIONS}
           ariaLabel="识别服务"
           value={provider}
-          description={
-            tencentProvider ? tencentAsrPlatformHint({ macos, harmony, linux }) : undefined
-          }
           onChange={onProviderChange}
         >
           {macos && <option value="system">macOS 系统识别</option>}
           {windows && <option value="system">Windows 系统识别</option>}
-          {/* 当前值是腾讯云时只补一个禁用的当前项，保证下拉框显示服务名；不把它加进通用选项，其他项仍可切换。 */}
-          {tencentProvider && (
-            <option value={provider} disabled>
-              {TENCENT_ASR_PROVIDER_LABEL}
-            </option>
-          )}
           {localVoiceAvailable && <option value="local">本地模型（离线）</option>}
           {!localVoiceAvailable && provider === "local" && (
             <option value="local" disabled>

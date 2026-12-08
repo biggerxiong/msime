@@ -2,6 +2,8 @@
 
 Status: implemented
 
+设置入口已由 [2026-12-08 识别服务下拉框](2026-12-08-tencent-asr-settings-dropdown.md) 取代。下面的 Decision 保留当时的决定，不再描述当前入口。
+
 ## Problem
 
 用户希望接入腾讯云混元语音识别大模型 `Hy-ASR-3.0-preview`（中英+20种方言混合引擎，官方文档 `cloud.tencent.com/document/product/1093/135476` 与 `1093/48982`）。该模型目前仅提供实时语音识别（WebSocket）接口，没有一句话或整句上传的 HTTP 接口，不能复用 [百炼请求格式](2026-10-09-bailian-asr-request-format.md) 或 OpenAI multipart 的录完上传通道。同时，腾讯云实时识别与现有豆包 WebSocket 有三处本质差异：

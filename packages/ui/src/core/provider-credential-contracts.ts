@@ -49,6 +49,10 @@ export type ProviderCredentialClient = {
     model: string;
     token?: string;
     appKey?: string;
+    /** 腾讯云 AppID。空白表示保留已保存的值。 */
+    appId?: string;
+    /** 腾讯云 SecretID。空白表示保留已保存的值。 */
+    secretId?: string;
     resourceId: string;
     authMode: string;
   }): Promise<VoiceCredentialSaveResult>;

@@ -29,15 +29,20 @@ export function VoiceAsrServiceTestSection({
   credentialTestControl,
 }: VoiceAsrServiceTestSectionProps) {
   const provider = voiceInput.asr_provider ?? "";
-  // 腾讯云只走原生入口，不能落进按 HTTP 地址或豆包鉴权发起探测的通用测试。
-  if (!available || isTencentAsrProvider(provider) || !isAsrServiceProvider(provider)) return null;
+  const tencent = isTencentAsrProvider(provider);
+  // 腾讯云走自己的 WebSocket 探测，不走 HTTP 上传；系统识别和本地模型没有这项测试。
+  if (!available || (!tencent && !isAsrServiceProvider(provider))) return null;
 
   return (
     <SettingsGroupBlock>
       <VoiceSyntheticSilenceNotice />
       {credentialTestControl(
         "voice.asr",
-        provider === "doubao" ? "测试豆包识别配置" : "测试语音识别配置",
+        tencent
+          ? "测试腾讯云识别配置"
+          : provider === "doubao"
+            ? "测试豆包识别配置"
+            : "测试语音识别配置",
         asrServiceCredentialTestConfig(voiceInput, doubaoAuthMode),
         asrServiceCredentialTestDisabled(voiceInput, doubaoAuthMode),
       )}

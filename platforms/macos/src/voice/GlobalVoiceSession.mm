@@ -138,7 +138,7 @@
             _options[@"tencent_secret_id"], _options[@"asr_token"], _socket.length != 0)) {
         NSError *missing = [NSError errorWithDomain:@"app.msime.client.voice.tencent" code:1
             userInfo:@{MSIMEVoiceFailureDetailKey:
-                @"腾讯云语音识别缺少 AppID、SecretID 或 SecretKey，请打开输入法菜单的「腾讯云语音识别…」填写。"}];
+                @"腾讯云语音识别缺少 AppID、SecretID 或 SecretKey，请在设置的「语音输入」里把「识别服务」选为「腾讯云 · 混元」并填写。"}];
         [self fail:MSIMEVoiceFailureProvider error:missing];
         return MSIMEGlobalVoiceStartFailed;
     }

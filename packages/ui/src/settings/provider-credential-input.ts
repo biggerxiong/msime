@@ -3,4 +3,8 @@ export interface ProviderCredentialInput {
   token: string;
   appKey: string;
   endpoint?: string;
+  /** 腾讯云 AppID。只在识别服务是腾讯云时使用。 */
+  appId?: string;
+  /** 腾讯云 SecretID。只在识别服务是腾讯云时使用。 */
+  secretId?: string;
 }

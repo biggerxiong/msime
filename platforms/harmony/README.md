@@ -68,7 +68,7 @@ Harmony 设置页暴露共享的模糊拼音规则、触摸输入方案启用列
 
 ## 腾讯云混元流式语音识别
 
-设置应用顶部的「腾讯云语音」是原生 ArkUI 面板（`pages/TencentVoicePanel.ets`），只在已有隐私授权后出现；它不进共享 React 设置页，也不注册任何新的 WebView 桥接方法。面板只配置腾讯云自己的三项凭据：`voice_input.tencent_app_id`（AppID）、`voice_input.tencent_secret_id`（SecretID）和 `voice_input.asr_token` / `asr_tokens["tencent"]`（SecretKey），三项都默认掩码。凭据、模型和两个开关只在点「保存并使用」后写进本机偏好；保存前用共享签名器做一次纯本地校验，签不出地址的账号不落盘。模型从 `msime_client_voice_provider_catalog()` 的腾讯预设里选，默认 `Hy-ASR-3.0-preview`；不提供自定义接口地址，也不把旧服务的地址或请求头带过去。
+腾讯云混元在共享设置页的「识别服务」里和其他服务一起选，选中后填写 AppID、SecretID、SecretKey、模型和「数字格式化」「保留句末句号」。三项凭据分别是 `voice_input.tencent_app_id`、`voice_input.tencent_secret_id` 和 `voice_input.asr_token` / `asr_tokens["tencent"]`。不提供自定义接口地址。「测试腾讯云识别配置」走共享层的 `testApiCredential`，不走页面上的 HTTP 探测。设置页顶部不再单开「腾讯云语音」按钮。
 
 换服务走共享 `msime_client_voice_provider_update`：旧服务的令牌留在它自己的槽位，腾讯只取 `asr_tokens["tencent"]`，保存后经原有 `publishShared` / `refreshPreferencesIfChanged` 通知键盘与设置页。`doubao_enable_itn` 和 `doubao_enable_punc` 直接复用为腾讯的数字格式化与自动标点开关。选腾讯却缺凭据时语音面板明确报出缺项，不回退系统识别；`HttpAsrConfigurationPolicy` 也不会把腾讯放进 multipart 上传。
 

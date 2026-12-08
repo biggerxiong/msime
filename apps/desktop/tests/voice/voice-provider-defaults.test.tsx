@@ -322,7 +322,25 @@ test("leaving Tencent clears the address and model when the target has no defaul
   }
 });
 
-test("Tencent stays out of the generic credential list and default table", () => {
+test("entering Tencent writes the official endpoint and the catalog model", () => {
+  const update = asrProviderUpdate("tencent", {
+    asr_provider: "openai",
+    asr_endpoint: "https://api.openai.com/v1/audio/transcriptions",
+    asr_model: "whisper-1",
+    asr_token: "synthetic-openai",
+    asr_tokens: {},
+  });
+  expect(update.asr_provider).toBe("tencent");
+  expect(update.asr_endpoint).toBe(ASR_PROVIDER_DEFAULTS.tencent.endpoint);
+  expect(update.asr_model).toBe(ASR_PROVIDER_DEFAULTS.tencent.model);
+  expect(update.asr_token).toBe("");
+  expect(update.asr_tokens).toEqual({ openai: "synthetic-openai" });
+});
+
+test("Tencent stays out of the generic single-token list and keeps catalog defaults", () => {
   expect(ASR_SERVICE_PROVIDER_IDS).not.toContain("tencent");
-  expect(ASR_PROVIDER_DEFAULTS.tencent).toBeUndefined();
+  expect(ASR_PROVIDER_DEFAULTS.tencent).toMatchObject({
+    endpoint: "wss://asr.cloud.tencent.com/asr/v2",
+    model: "Hy-ASR-3.0-preview",
+  });
 });
