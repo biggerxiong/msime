@@ -893,6 +893,8 @@ final class CustomServiceTests: XCTestCase {
     XCTAssertEqual(times.count, 2)
     XCTAssertGreaterThanOrEqual(times[1].timeIntervalSince(times[0]), 0.18,
                                 "第二帧要等上一帧实际发送后约 200ms，不能突发补发")
+    XCTAssertLessThan(times[1].timeIntervalSince(times[0]), 0.35,
+                      "第二帧应在约 200ms 后发出；约 400ms 说明间隔被加了两次")
   }
 
   /// 发送耗时不能逐帧累积：锚应发时刻时 4 帧约 600 ms，锚完成时刻则是约 1050 ms。
