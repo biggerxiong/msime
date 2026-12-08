@@ -159,8 +159,8 @@ public final class DoubaoRecognizer {
             socket.setSoTimeout(0);
             OutputStream out = socket.getOutputStream();
             if (!tencent) sendFrame(out, WebSocketFrames.OPCODE_BINARY, start);
-            // 腾讯云要等业务握手才发音频：握手期间先不 startRecording。原因见 record(boolean)。
-            recorder = record(!tencent);
+            // 两个协议都立刻录音。腾讯云握手期间由会话把 PCM 放进本机队列，握手成功后才按 1 倍速上传。
+            recorder = record(true);
             DoubaoStreamSession.Listener updates = listener == null ? null : listener::onUpdate;
             // 腾讯云的上限与它自己的块大小一起放在 TencentAsrCodec：两个协议的 300 秒上限正好同值，
             // 但不能因此共用一个常量，否则改其中一个时另一个会跟着变。
@@ -169,7 +169,7 @@ public final class DoubaoRecognizer {
             int chunk = tencent ? TencentAsrCodec.CHUNK_BYTES : CHUNK_BYTES;
             DoubaoStreamSession.Codec codec = tencent ? new TencentAsrCodec() : codec();
             DoubaoStreamSession.Outcome outcome = new DoubaoStreamSession(socket.getInputStream(),
-                connection(out), microphone(recorder, tencent), codec, updates, stopped, cancelled,
+                connection(out), microphone(recorder, false), codec, updates, stopped, cancelled,
                 limit, chunk, READ_TIMEOUT_MILLIS, tencent,
                 tencent ? TencentAsrCodec.HANDSHAKE_TIMEOUT_MILLIS : 0).run();
             return transcript(outcome, !tencent);
@@ -232,8 +232,8 @@ public final class DoubaoRecognizer {
     }
 
     /**
-     * @param deferredStart 采集器还没开始录（腾讯云等业务握手）：第一次读之前补 startRecording，
-     *     起不来就返回 -1，会话按麦克风不可用结束。
+     * @param deferredStart 为 true 时第一次读之前才 startRecording，起不来返回 -1。
+     *     识别入口现在两个协议都先打开麦克风，不再把腾讯云的开始推迟到业务握手之后。
      */
     private DoubaoStreamSession.Microphone microphone(AudioRecord recorder, boolean deferredStart) {
         return new DoubaoStreamSession.Microphone() {
@@ -390,9 +390,8 @@ public final class DoubaoRecognizer {
      * 打开麦克风；失败原因与整句上传的采集一致：构造失败或没初始化多半是没有录音权限，开始录音失败是麦克风被占用。
      *
      * <p>{@code startImmediately} 为 false 时只构造并校验 AudioRecord，真正的 {@code startRecording}
-     * 推迟到会话第一次读麦克风（腾讯云要等业务握手）。这样握手期间不会先把音频积在采集缓冲里：
-     * 每块按 200 ms 的节奏发送、不会追回去，积压只会让后面的转写一直落后，松手时还留在缓冲里的
-     * 最后一段话会随着 stop 一起丢掉（比丢掉握手前的一小段更糟）。豆包仍是立刻开始录，行为不变。
+     * 推迟到第一次读。识别入口不走这条路：腾讯云握手期间要把音频收进会话自己的队列，不能等业务
+     * 握手才打开麦克风，否则开头几秒会丢。系统采集缓冲只覆盖线程启动，会话队列才是握手期间的缓冲。
      */
     private AudioRecord record(boolean startImmediately) throws HttpAsrRecognizer.Refused {
         int minimum = VoicePcmRecorder.minimumBufferBytes();

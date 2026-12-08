@@ -3,7 +3,6 @@ package app.msime.android;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InterruptedIOException;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -118,7 +117,7 @@ final class DoubaoStreamSession {
     private final Object endLock = new Object();
 
     private final CountDownLatch done = new CountDownLatch(1);
-    /** 腾讯云业务握手；其他协议直接放行。失败、取消和结束也会放行，避免发送线程多等。 */
+    /** 腾讯云业务握手。失败、取消和结束也会放行，但那不等于握手成功。 */
     private final CountDownLatch handshake;
     /** 腾讯云按单调时钟排队发送；只由发送线程读写。 */
     private final TencentAsrPacer pacer = new TencentAsrPacer();
@@ -235,126 +234,229 @@ final class DoubaoStreamSession {
     }
 
     /**
-     * 腾讯云模式：先等 {@code code=0} 的业务握手，再把 16 kHz S16LE 裸 PCM 按块实时发出，最后发文本 end。
+     * 腾讯云模式：一边把麦克风读进有界队列，一边等 {@code code=0} 的业务握手。
+     * 握手成功后才按 1 倍速上传，最后发文本 end。
      *
-     * <p>麦克风要等握手成功后才读：服务端在握手前报错或直接 final 时一帧音频都不发。录音到上限
-     * 或用户结束时只发剩下的不足一块的音频，再发结束帧，不会把积压的块一次性灌给服务端。
+     * <p>采集和发送分开，是因为发送节拍会睡到下一帧的应发时刻，这段时间必须继续把
+     * AudioRecord 排空，否则音频积在系统缓冲里，松手时尾音会被丢掉。队列只比握手期限
+     * 多一秒：慢握手先超时，发送落后超过这一秒则整段失败，都不把半截音频提交上去。
+     * 一帧 PCM 都没有（快按快松）时按空结果收尾，不发空 end。
      */
     private Outcome sendTextProtocol() {
-        if (!awaitHandshake(handshakeTimeoutMillis)) {
-            // 先结束会话；失败原因如果已经由读线程记下，finish 不会覆盖它。
-            finish(stopped.get() && !cancelled.get()
-                ? HttpAsrRecognizer.Failure.EMPTY : HttpAsrRecognizer.Failure.TIMEOUT);
-            return outcome(false);
+        TencentPcmBuffer buffer = new TencentPcmBuffer(
+            TencentPcmBuffer.pendingLimit(handshakeTimeoutMillis, chunkBytes));
+        AtomicBoolean captureStop = new AtomicBoolean();
+        Thread capture = new Thread(() -> captureTencent(buffer, captureStop), "msime-tencent-capture");
+        capture.setDaemon(true);
+        capture.start();
+        try {
+            return uploadTencent(buffer);
+        } finally {
+            captureStop.set(true);
+            microphone.stop();
+            buffer.close(false);
+            try {
+                capture.join(2_000);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+            }
         }
+    }
+
+    /** 持续读麦克风，直到松手、到录音上限、队列满或会话结束。发送线程不碰麦克风。 */
+    private void captureTencent(TencentPcmBuffer buffer, AtomicBoolean captureStop) {
         byte[] chunk = new byte[chunkBytes];
-        byte[] scratch = new byte[chunkBytes];
-        int filled = 0;
-        long sent = 0;
-        boolean captured = false;
-        boolean capped = false;
+        try {
+            while (!captureStop.get() && !cancelled.get() && done.getCount() > 0) {
+                if (stopped.get() || buffer.recorded() >= limitBytes) {
+                    buffer.close(buffer.recorded() >= limitBytes && !stopped.get());
+                    return;
+                }
+                int room = buffer.room();
+                if (room <= 0) {
+                    if (!buffer.isClosed()) buffer.markOverflow();
+                    return;
+                }
+                long remaining = limitBytes - buffer.recorded();
+                if (remaining <= 0) {
+                    buffer.close(true);
+                    return;
+                }
+                int requested = (int) Math.min(chunk.length, Math.min(room, remaining));
+                int read = microphone.read(chunk, requested);
+                if (read < 0) {
+                    buffer.fail(HttpAsrRecognizer.Failure.UNAVAILABLE);
+                    return;
+                }
+                if (read > 0 && !buffer.offer(chunk, read) && !buffer.isClosed()) {
+                    buffer.markOverflow();
+                    return;
+                }
+            }
+        } catch (RuntimeException | Error error) {
+            crash = error;
+            buffer.fail(HttpAsrRecognizer.Failure.SERVICE);
+        } finally {
+            buffer.close(false);
+        }
+    }
+
+    private Outcome uploadTencent(TencentPcmBuffer buffer) {
+        long deadline = handshakeTimeoutMillis <= 0
+            ? Long.MAX_VALUE
+            : System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(handshakeTimeoutMillis);
+        boolean sentAudio = false;
         try {
             while (true) {
-                if (cancelled.get()) return outcome(false);
-                // 读线程已经报错或结束，不能再读麦克风或发音频。
-                if (done.getCount() == 0) return outcome(false);
-                boolean stopping = stopped.get();
-                boolean full = sent >= limitBytes;
-                if (stopping || full) {
-                    capped = full && !stopping;
-                    microphone.stop();
-                    break;
-                }
-                int requested = (int) Math.min(chunkBytes - filled, limitBytes - sent);
-                if (requested <= 0) {
-                    capped = true;
-                    microphone.stop();
-                    break;
-                }
-                int read = microphone.read(scratch, requested);
-                if (read < 0) {
-                    finish(HttpAsrRecognizer.Failure.UNAVAILABLE);
+                if (cancelled.get()) {
+                    finish(HttpAsrRecognizer.Failure.CANCELLED);
                     return outcome(false);
                 }
-                if (read == 0) continue;
-                // 合并 AudioRecord 的短读：协议每 200 ms 一块 6400 字节，不把半块当一帧发。
-                System.arraycopy(scratch, 0, chunk, filled, read);
-                filled += read;
-                sent += read;
-                captured = true;
-                if (filled == chunkBytes) {
-                    sendRawChunk(chunk, filled);
-                    filled = 0;
+                if (done.getCount() == 0) return outcome(buffer.capped());
+                HttpAsrRecognizer.Failure captureFailure = buffer.failure();
+                if (captureFailure != null) {
+                    finish(captureFailure);
+                    return outcome(false);
                 }
+                if (buffer.overflowed()) {
+                    finish(HttpAsrRecognizer.Failure.PACKET);
+                    return outcome(false);
+                }
+                // 快按快松：队列里没有 PCM 时马上按空结果结束，不等握手期限，也不发空 end。
+                if (stopped.get() && buffer.isClosed() && buffer.recorded() == 0) {
+                    finish(HttpAsrRecognizer.Failure.EMPTY);
+                    return outcome(false);
+                }
+                if (!handshakeReady()) {
+                    if (stopped.get() && buffer.isClosed() && buffer.recorded() > 0) {
+                        if (!awaitBusinessHandshake(buffer, deadline)) {
+                            return handshakeWaitEnded(buffer);
+                        }
+                        continue;
+                    }
+                    // 队列里已经有 PCM 时不能去等队列：那会立刻返回，发送线程空转到握手到来。
+                    if (!awaitHandshakeSignal(20)) return outcome(false);
+                    if (System.nanoTime() >= deadline) {
+                        if (done.getCount() == 0) return outcome(false);
+                        finish(HttpAsrRecognizer.Failure.TIMEOUT);
+                        return outcome(false);
+                    }
+                    continue;
+                }
+                byte[] chunk = buffer.pollChunk(chunkBytes);
+                if (chunk != null) {
+                    if (!sendRawChunk(chunk, chunk.length)) return outcome(buffer.capped());
+                    sentAudio = true;
+                    continue;
+                }
+                if (!buffer.isClosed()) {
+                    if (!buffer.awaitUntil(chunkBytes, 20)
+                            && Thread.currentThread().isInterrupted()) {
+                        finish(HttpAsrRecognizer.Failure.CANCELLED);
+                        return outcome(false);
+                    }
+                    continue;
+                }
+                byte[] tail = buffer.pollTail();
+                if (!sentAudio && (tail == null || tail.length == 0)) {
+                    finish(cancelled.get() ? HttpAsrRecognizer.Failure.CANCELLED
+                        : HttpAsrRecognizer.Failure.EMPTY);
+                    return outcome(false);
+                }
+                if (tail != null && tail.length > 0) {
+                    if (!sendRawChunk(tail, tail.length)) return outcome(buffer.capped());
+                }
+                if (done.getCount() == 0 || cancelled.get()) return outcome(buffer.capped());
+                byte[] end = codec.endFrame();
+                if (end == null) {
+                    finish(HttpAsrRecognizer.Failure.SERVICE);
+                    return outcome(buffer.capped());
+                }
+                // 写入过程中服务端的 final 可能先到；读线程会等这里给出写入结果，失败时绝不交成功。
+                markEndSending();
+                connection.send(WebSocketFrames.OPCODE_TEXT, end);
+                markEndSent();
+                break;
             }
-            // 一帧 PCM 都没读到（快按快松、握手后才松手）时按空结果收尾，不发空 end：
-            // 服务端对空流的处理没有保证，鸿蒙同样走 finishEmpty。
-            if (!captured && filled == 0) {
-                finish(cancelled.get() ? HttpAsrRecognizer.Failure.CANCELLED
-                    : HttpAsrRecognizer.Failure.EMPTY);
-                return outcome(false);
-            }
-            // S16LE 以两字节为一个样点；停止时的尾包只取偶数字节，不留半个样点。
-            int tail = filled & ~1;
-            if (tail > 0) sendRawChunk(chunk, tail);
-            byte[] end = codec.endFrame();
-            if (end == null) {
-                finish(HttpAsrRecognizer.Failure.SERVICE);
-                return outcome(capped);
-            }
-            // 写入过程中服务端的 final 可能先到；读线程会等这里给出写入结果，失败时绝不交成功。
-            markEndSending();
-            connection.send(WebSocketFrames.OPCODE_TEXT, end);
-            markEndSent();
         } catch (IOException error) {
             markEndFailed();
-            await(WRITE_FAILURE_GRACE_MILLIS);
-            finish(cancelled.get() ? HttpAsrRecognizer.Failure.CANCELLED : HttpAsrRecognizer.Failure.NETWORK);
-            return outcome(capped);
+            // 读线程已经记下原因时不再多等一秒；还没有时留出窗口，让它的分类盖过笼统的网络失败。
+            if (done.getCount() > 0) {
+                await(WRITE_FAILURE_GRACE_MILLIS);
+                finish(cancelled.get() ? HttpAsrRecognizer.Failure.CANCELLED
+                    : HttpAsrRecognizer.Failure.NETWORK);
+            }
+            return outcome(buffer.capped());
         }
         if (!await(finalTimeoutMillis)) finish(HttpAsrRecognizer.Failure.TIMEOUT);
-        return outcome(capped);
+        return outcome(buffer.capped());
     }
 
     /**
-     * 等业务握手；失败、取消和结束都会把等待放行。
-     *
-     * <p>分小段等，松手（{@code stopped}）或取消能立即返回：快速点按时不该让用户等满握手期限，
-     * 随后按空结果收尾即可。
+     * 松手时队列里已经有 PCM：忽略 {@code stopped}，一直等到业务握手或期限。
+     * 成功握手才会放行上传；失败、取消和超时都不发音频。
      */
-    private boolean awaitHandshake(long millis) {
-        if (millis <= 0 || handshake.getCount() == 0) return true;
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
-        while (true) {
-            // 握手与松手同时到达时按已握手处理：随后按「停止采集 + 排空/空结果」收尾，
-            // 不能把已经建立的会话误判成握手超时。
-            if (handshake.getCount() == 0) return true;
-            if (done.getCount() == 0 || cancelled.get() || stopped.get()) return false;
-            long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) return false;
-            try {
-                if (done.await(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(20)),
-                        TimeUnit.NANOSECONDS))
-                    return false;
-            } catch (InterruptedException error) {
-                Thread.currentThread().interrupt();
-                finish(HttpAsrRecognizer.Failure.CANCELLED);
-                return false;
-            }
+    private boolean awaitBusinessHandshake(TencentPcmBuffer buffer, long deadline) {
+        while (!handshakeReady()) {
+            if (done.getCount() == 0 || cancelled.get()) return false;
+            if (buffer.failure() != null || buffer.overflowed()) return false;
+            if (System.nanoTime() >= deadline) return false;
+            if (!awaitHandshakeSignal(20)) return false;
         }
+        return true;
+    }
+
+    /** 等业务握手闩，最多 {@code millis}。失败、取消和结束也会放行这把闩。被中断时按取消结束。 */
+    private boolean awaitHandshakeSignal(long millis) {
+        try {
+            handshake.await(millis, TimeUnit.MILLISECONDS);
+            return true;
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            finish(HttpAsrRecognizer.Failure.CANCELLED);
+            return false;
+        }
+    }
+
+    /** 带音频等待握手没有成功：沿用读线程已经记下的原因，否则按超时结束，不上传。 */
+    private Outcome handshakeWaitEnded(TencentPcmBuffer buffer) {
+        if (done.getCount() == 0) return outcome(false);
+        if (cancelled.get()) {
+            finish(HttpAsrRecognizer.Failure.CANCELLED);
+            return outcome(false);
+        }
+        HttpAsrRecognizer.Failure captureFailure = buffer.failure();
+        if (captureFailure != null) {
+            finish(captureFailure);
+            return outcome(false);
+        }
+        if (buffer.overflowed()) {
+            finish(HttpAsrRecognizer.Failure.PACKET);
+            return outcome(false);
+        }
+        finish(HttpAsrRecognizer.Failure.TIMEOUT);
+        return outcome(false);
+    }
+
+    /** 只有业务握手本身倒数、会话还没结束，才算可以发音频。失败路径也会放行握手闩，不能当成成功。 */
+    private boolean handshakeReady() {
+        if (handshakeTimeoutMillis <= 0) return done.getCount() > 0;
+        return handshake.getCount() == 0 && done.getCount() > 0;
     }
 
     /**
      * 按 1 倍速发送一块裸 PCM。下一块的应发时刻锚在上一块的应发时刻，发送耗时和轮询延迟只
      * 平移一次、不逐包累积；落后超过一包时从完成时刻重排，不把多包连在一起突发。
+     * 会话已经结束或被取消时返回 false，调用方直接交出现有结局，不再额外等一秒。
      */
-    private void sendRawChunk(byte[] chunk, int length) throws IOException {
+    private boolean sendRawChunk(byte[] chunk, int length) throws IOException {
         long now = System.nanoTime();
         if (!pacer.started()) pacer.reset(now);
-        if (!awaitUntil(pacer.nextSendNanos())) throw new InterruptedIOException("session ended");
+        if (!awaitUntil(pacer.nextSendNanos())) return false;
         connection.send(WebSocketFrames.OPCODE_BINARY, Arrays.copyOf(chunk, length));
         long duration = (long) length * 1_000_000_000L / BYTES_PER_SECOND;
         pacer.sent(System.nanoTime(), duration);
+        return true;
     }
 
     /** 睡到截止时刻；会话结束或取消时立即返回 false，不把阻塞中的停止拖到下一块。 */

@@ -159,9 +159,17 @@ review 发现两处未编译/未运行范围里的确定问题，以及一处鸿
 
 本轮验证：`cargo fmt --check`、`cargo test -p msime-client-core`（885）、`-p msime-client-providers`（372，2 ignored）、`-p msime-input-runtime`（493）、`-p msime-host-api`（1280 项通过、6 项 ignored；本机有 1 项剪贴板 provider socket 用例失败，单独运行同样失败，与本次改动无关；腾讯相关 5 项单独跑通过；翻译相关用例并行跑偶发 1 项失败、单跑通过）、`export_voice_provider_catalog -- --check`；Windows 便携 161（新增 `windows-voice-send-pacing` 在便携门禁里真正执行）；Android 616 个客户端源和 398 个测试源编译、394 个 JVM 冒烟通过（含慢发送接线断言）；Harmony 68 个 TS 测试与 ArkTS 子集 74 个宿主源通过；iOS 生产源码与测试 `swiftc -typecheck`（新增慢发送与发送超时用例，XCTest 未运行）；macOS 改动文件 `clang++ -fsyntax-only -Wall -Wextra -Werror`；Linux `tencent_stream` 25、`provider_catalog` 2、`local_stream` 16、`provider_request_format` 6；Tauri Linux 的 Rust 测试因本机无法读取 crates 缓存未运行。
 
-仍未验证：macOS CMake 全量构建/CTest（本机缺 Sparkle）、Windows WinUI 与兼容设置的实际编译/运行（本机缺 nlohmann/curl，只做静态修改）、iOS XCTest、Harmony HAP、Android Gradle 与设备、真实腾讯云账号与六端装机；PR 级 `verify-local.sh --quick` 与界面截图仍未提供。已知未修：各宿主仍各有一份腾讯错误码文案（集中化要新增 C ABI），腾讯凭据/模型的 trim 与语法校验也仍各平台一份（共享 `msime_client_tencent_asr_configuration_issue` 尚未接进所有原生设置页）；Windows 读超时重试丢半帧的边界（结果帧很小，未在真机复现）；Linux 凭据探测文案白名单仍按固定句匹配；`platforms/windows/settings/main.cpp` 仍有约 60 行令牌读写接线；Android 握手期不预先录音，开头几秒可能丢失（与其余五端「先排队、握手后上传」不同，既有设计取舍，需真机确认）。
+仍未验证：macOS CMake 全量构建/CTest（本机缺 Sparkle）、Windows WinUI 与兼容设置的实际编译/运行（本机缺 nlohmann/curl，只做静态修改）、iOS XCTest、Harmony HAP、Android Gradle 与设备、真实腾讯云账号与六端装机；PR 级 `verify-local.sh --quick` 与界面截图仍未提供。已知未修：各宿主仍各有一份腾讯错误码文案（集中化要新增 C ABI），腾讯凭据/模型的 trim 与语法校验也仍各平台一份（共享 `msime_client_tencent_asr_configuration_issue` 尚未接进所有原生设置页）；Windows 读超时重试丢半帧的边界（结果帧很小，未在真机复现）；Linux 凭据探测文案白名单仍按固定句匹配；`platforms/windows/settings/main.cpp` 仍有约 60 行令牌读写接线。
 
-## 第六轮（默认模型名显示）
+## 第六轮（iOS 半速发送、Android 握手丢音）
+
+第五轮把 iOS 的发送改成锚应发时刻，但 `send(_:scheduledAt:)` 在入口又把传入时刻加了 200 ms，而调用方把返回值原样当作下一帧的应发时刻。稳态下两帧间隔变成 400 ms，60 秒的话要再等约 60 秒才发 end。入口改为 `scheduledAt ?? now`，200 ms 只加在返回的下一帧时刻上；两帧测试补了上界，400 ms 不再能靠「间隔至少 180 ms」蒙混过去。
+
+Android 第三轮起握手期间不 `startRecording`，是怕 AudioRecord 内部缓冲只能按 1 倍速排空、尾音被 stop 丢掉。其余平台已经改成握手期先把 PCM 放进本机队列。Android 对齐这一条：连接完成就录音，采集线程单独把样本放进「握手期限 + 1 秒」的队列，业务握手成功后才按原来的节拍上传。快按快松、一个样点都没有时仍然马上按空结果结束，不发空 end，也不干等握手。松手时已经有 PCM 则等到握手期限，成功再上传，超时或服务端报错则一帧都不发。队列满按音频包失败（`PACKET`），不新增失败枚举，也不提交半截结果。继续不在握手期录音被否掉：系统缓冲不是唯一能放 PCM 的地方，有界队列既能保住开头，也不会在 stop 时把尾音留在读不走的缓冲里。
+
+本轮验证：Android `DoubaoStreamSessionSmoke` 用 JDK 21、`javac --release 17 -Xlint:all -Werror` 编译后整份通过，覆盖握手前录音、松手后补上的握手、有音频时的握手超时、空采集、队列满和原有慢发送节拍。iOS 本机没有 `swiftc` 和 Xcode，XCTest 未运行。Windows 读超时丢半帧仍不在本轮。
+
+## 第七轮（默认模型名显示）
 
 模型留空仍表示用目录默认模型，设置页不改写偏好。空的腾讯云模型在界面上画出目录里的名字：鸿蒙 `Select` 同时设 `.value(selectedModel())`；Android 模型行和对话框用 `displayedModel` 与 `defaultModel`；WinUI 只在腾讯这一行把空值显示成该名字；Win7 用输入框提示，不把名字填进编辑框。其他服务的空模型仍是空白或「自定义…」。
 
