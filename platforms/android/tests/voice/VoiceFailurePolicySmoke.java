@@ -66,6 +66,39 @@ public final class VoiceFailurePolicySmoke {
         check(VoiceFailurePolicy.status(408) == HttpAsrRecognizer.Failure.SERVICE_TIMEOUT, "408 是服务超时");
         check(VoiceFailurePolicy.status(500) == HttpAsrRecognizer.Failure.SERVICE, "其余按拒绝");
 
+        // 只有腾讯云握手把 429 和 5xx 归到稍后重试；非腾讯云沿用上面的旧分类。
+        check(VoiceFailurePolicy.tencentHandshake(true,
+                "HTTP/1.1 429 Too Many Requests\r\n\r\n")
+            == HttpAsrRecognizer.Failure.RATE_LIMITED, "腾讯云 429 是请求过多");
+        for (int status : new int[] {500, 502, 503, 599}) {
+            check(VoiceFailurePolicy.tencentHandshake(true,
+                    "HTTP/1.1 " + status + " Synthetic\r\n\r\n")
+                == HttpAsrRecognizer.Failure.BUSY, "腾讯云 5xx 暂时不可用 " + status);
+        }
+        check(VoiceFailurePolicy.tencentHandshake(true,
+                "HTTP/1.1 504 Gateway Timeout\r\n\r\n")
+            == HttpAsrRecognizer.Failure.SERVICE_TIMEOUT, "腾讯云 504 仍是服务端超时");
+        check(VoiceFailurePolicy.tencentHandshake(true,
+                "HTTP/1.1 413 Payload Too Large\r\n\r\n")
+            == HttpAsrRecognizer.Failure.LIMIT, "腾讯云 413 是超限");
+        check(VoiceFailurePolicy.tencentHandshake(true, "") == HttpAsrRecognizer.Failure.NETWORK,
+            "腾讯云握手读不出状态码是网络");
+        check(VoiceFailurePolicy.tencentHandshake(false,
+                "HTTP/1.1 429 Too Many Requests\r\n\r\n")
+            == HttpAsrRecognizer.Failure.SERVICE, "非腾讯云 429 仍按拒绝请求");
+        check(VoiceFailurePolicy.tencentHandshake(false, "HTTP/1.1 504 Gateway Timeout\r\n\r\n")
+            == VoiceFailurePolicy.handshake("HTTP/1.1 504 Gateway Timeout\r\n\r\n"),
+            "非腾讯云握手分类不变");
+        check(VoiceFailurePolicy.message(HttpAsrRecognizer.Failure.RATE_LIMITED).contains("稍后重试"),
+            "请求过多要说稍后重试");
+        // 腾讯云 4000 是音频包过大或发送过快，不是录音时长超限：提示不能写成「请缩短录音」。
+        check(VoiceFailurePolicy.tencentError(4000L) == HttpAsrRecognizer.Failure.PACKET,
+            "腾讯云 4000 单独归类，不归音频时长超限");
+        check(!VoiceFailurePolicy.message(HttpAsrRecognizer.Failure.PACKET).contains("缩短录音")
+                && VoiceFailurePolicy.diagnostic(HttpAsrRecognizer.Failure.PACKET)
+                    == DiagnosticEventKind.VOICE_FAILURE_RESPONSE,
+            "音频包被拒有自己的提示，诊断记服务回应失败");
+
         // 豆包错误帧按错误码归类：服务过载、等包超时和空音频不能提示用户去检查配置。
         check(VoiceFailurePolicy.doubaoError(55_000_031) == HttpAsrRecognizer.Failure.BUSY, "服务过载");
         check(VoiceFailurePolicy.doubaoError(55_000_000) == HttpAsrRecognizer.Failure.BUSY, "服务内部错误的下界");

@@ -15,7 +15,11 @@ import type { VoiceInputPreferences } from "./voice-input-preferences";
 import type { SettingsClient } from "../core/settings-client";
 import type { Preferences } from "../core/preferences-model";
 import { isVoicePolishEnabled } from "./voice-input-defaults";
-import { asrProviderUpdate, isAsrServiceProvider } from "../voice/voice-providers";
+import {
+  asrProviderUpdate,
+  isAsrServiceProvider,
+  isTencentAsrProvider,
+} from "../voice/voice-providers";
 import { VoiceInputBasicsSection } from "./voice-input-basics-section";
 import { MobileVoiceLanguageRow, VoiceInputServiceRows } from "./voice-input-core-section";
 import { harmonyPhoneVoiceFooter } from "./voice-input-intro-section";
@@ -58,6 +62,18 @@ const voiceTabs = [
   { id: "recording", title: "录音行为" },
 ] as const;
 
+/** 腾讯云三项都在偏好里：缺一项算没填完整，Linux 的密钥不在偏好里，调用方先把 Linux 排除。 */
+function tencentServiceStatus(voiceInput: VoiceInputPreferences): string {
+  const appId = (voiceInput.tencent_app_id ?? "").trim();
+  const secretId = (voiceInput.tencent_secret_id ?? "").trim();
+  const secretKey =
+    (voiceInput.asr_token ?? "").trim() || (voiceInput.asr_tokens?.tencent ?? "").trim();
+  const filled = [appId, secretId, secretKey].filter((value) => value.length > 0).length;
+  if (filled === 0) return "未填写";
+  if (filled < 3) return "未填写完整";
+  return "已填写";
+}
+
 /** HarmonyOS 手机上豆包「服务配置」行的状态，与键盘的 `DoubaoCredentialPolicy` 同一套判断：密钥取当前框，空时取 `asr_tokens.doubao`；一项都没填时键盘用系统识别，填了一部分时键盘报缺项。 */
 export function doubaoServiceStatus(voiceInput: VoiceInputPreferences): string {
   const token = (voiceInput.asr_token ?? "").trim() || (voiceInput.asr_tokens?.doubao ?? "").trim();
@@ -80,6 +96,7 @@ export function desktopVoiceServiceStatus(
   if (localVoice) return voiceInput.asr_model_path ? "已选模型" : "未选模型";
   if (!serviceVoice || linux) return undefined;
   const provider = String(voiceInput.asr_provider ?? "");
+  if (provider === "tencent") return tencentServiceStatus(voiceInput);
   if (provider === "doubao" && harmony) return doubaoServiceStatus(voiceInput);
   const token =
     (voiceInput.asr_token ?? "").trim() || (voiceInput.asr_tokens?.[provider] ?? "").trim();
@@ -227,6 +244,8 @@ export function VoiceSettingsContent({
   };
   const closePhoneService = () => closeServiceSubview();
   const polishEnabled = isVoicePolishEnabled(voiceInput);
+  const asrProvider = String(voiceInput.asr_provider ?? "");
+  const tencentAsr = isTencentAsrProvider(asrProvider);
   const asrProviderSettingsSection = (foldAdvanced: boolean, advanced?: ReactNode) => (
     <VoiceAsrProviderSettingsSection
       voiceInput={voiceInput}
@@ -243,7 +262,7 @@ export function VoiceSettingsContent({
   );
   const asrProviderSettings = asrProviderSettingsSection(false);
   const asrCredentialTest =
-    showCredentialTests && linuxPlatform
+    showCredentialTests && linuxPlatform && (tencentAsr || isAsrServiceProvider(asrProvider))
       ? credentialTestControl(
           "voice.asr",
           "测试语音识别配置",
@@ -324,7 +343,7 @@ export function VoiceSettingsContent({
     />
   );
   const asrCredentialVisible =
-    linuxPlatform && isAsrServiceProvider(voiceInput.asr_provider ?? "doubao");
+    linuxPlatform && (tencentAsr || isAsrServiceProvider(voiceInput.asr_provider ?? "doubao"));
   const doubaoOptionsProps = {
     linux: linuxPlatform,
     enableItn: voiceInput.doubao_enable_itn !== false,
@@ -430,7 +449,8 @@ export function VoiceSettingsContent({
     />
   );
   const providerConfigVisible =
-    (showVoiceProviderSettings && (serviceVoice || voiceInput.asr_provider === "doubao")) ||
+    (showVoiceProviderSettings &&
+      (serviceVoice || voiceInput.asr_provider === "doubao" || tencentAsr)) ||
     localVoice ||
     asrCredentialVisible ||
     Boolean(asrCredentialTest);
@@ -457,17 +477,19 @@ export function VoiceSettingsContent({
   if (harmonyPlatform && mobilePlatform) {
     const punctuationSupported = voiceInput.asr_provider === "doubao";
     // 「服务配置」行右侧的状态：网络服务看有没有填密钥，本地识别看有没有选模型；系统识别不用配置，不画这一行。豆包是出厂选项，一项凭据都没填时键盘用的其实是系统识别，要照实说；填了一部分时键盘会报缺项，这里说没填完整。
-    const serviceStatus = serviceVoice
-      ? voiceInput.asr_provider === "doubao"
-        ? doubaoServiceStatus(voiceInput)
-        : (voiceInput.asr_token ?? "").trim()
-          ? "已填写"
-          : "未填写"
-      : localVoice
-        ? voiceInput.asr_model_path
-          ? "已选模型"
-          : "未选模型"
-        : null;
+    const serviceStatus = tencentAsr
+      ? tencentServiceStatus(voiceInput)
+      : serviceVoice
+        ? voiceInput.asr_provider === "doubao"
+          ? doubaoServiceStatus(voiceInput)
+          : (voiceInput.asr_token ?? "").trim()
+            ? "已填写"
+            : "未填写"
+        : localVoice
+          ? voiceInput.asr_model_path
+            ? "已选模型"
+            : "未选模型"
+          : null;
     const soundEnabled = voiceInput.sound_enabled !== false;
     if (serviceOpen)
       // 服务配置子视图：密钥、接口、模型、测试这些只有配置服务的人才看，连同润色服务、提示音细分和录音设备，都收在这里，不摊在语音页上。
@@ -580,8 +602,12 @@ export function VoiceSettingsContent({
                 })
               }
             />
-            {serviceStatus && (
-              <LinkRow title="服务配置" value={serviceStatus} onClick={openPhoneService} />
+            {(serviceStatus || tencentAsr) && (
+              <LinkRow
+                title="服务配置"
+                value={serviceStatus ?? undefined}
+                onClick={openPhoneService}
+              />
             )}
             <SettingsGroupNote>
               {harmonyPhoneVoiceFooter({

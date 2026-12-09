@@ -83,6 +83,9 @@ int main() {
       [&](HWND, const wchar_t* title, const wchar_t* message) { assert(std::wstring_view(title) == L"本地语音模型" && message && *message); return allow; },
       [&](HWND) { return std::make_optional(directory / L"models/custom"); }, {}, {}, {}, {}, {}, {}, {}, transport);
     assert(window.open_route("settings:voice") && window.create(GetModuleHandleW(nullptr)));
+    // 兼容设置宿主只在 run() 里 ShowWindow；测试直接驱动窗口时必须自己显示，否则子控件
+    // IsWindowVisible 恒为 FALSE，腾讯两行的可见性和收起后的行位移断言都会误判。
+    ShowWindow(window.handle(), SW_SHOWNOACTIVATE);
     const auto host = window.handle(), body = GetDlgItem(host,page_body), selector = GetDlgItem(host,page_selector);
     const auto control = [&](int id) { const auto value = GetDlgItem(body,id); assert(value); return value; };
     // 目录在后台读取时页面先显示占位项，创建窗口不会等待服务目录返回。
@@ -112,6 +115,41 @@ int main() {
     // 语音标点缺键时显示「智能添加」，选中后写进 voice_input.punctuation_mode。
     assert(SendMessageW(control(Form::voice_punctuation),CB_GETCURSEL,0,0) == 0 && !voice().contains("punctuation_mode"));
     choose(Form::voice_punctuation,2); click(Form::save); assert(voice().at("punctuation_mode") == "omit_all");
+    // 腾讯云：AppID / SecretID 两行只在腾讯时出现，地址固定为官方并禁用；测试配置带三项凭据和两个开关。
+    choose(Form::asr_provider,provider_index("asr","tencent"));
+    assert(IsWindowVisible(control(Form::tencent_app_id)) && IsWindowEnabled(control(Form::tencent_app_id)) &&
+           IsWindowVisible(control(Form::tencent_secret_id)) && IsWindowEnabled(control(Form::tencent_secret_id)));
+    assert(!IsWindowEnabled(control(Form::asr_endpoint)));
+    set(Form::tencent_app_id,L"1259220000"); set(Form::tencent_secret_id,L"AKIDsyntheticSecretId");
+    set(Form::asr_token,L"synthetic-tencent-secret");
+    click(Form::test_asr);
+    {
+      const auto& request = last(); const auto& config = request.at("config");
+      assert(request.at("service") == "voice.asr" && config.at("provider") == "tencent" &&
+             config.at("endpoint") == "wss://asr.cloud.tencent.com/asr/v2" &&
+             config.at("tencent_app_id") == "1259220000" &&
+             config.at("tencent_secret_id") == "AKIDsyntheticSecretId" &&
+             config.at("token") == "synthetic-tencent-secret" &&
+             config.at("enable_itn").is_boolean() && config.at("enable_punc").is_boolean());
+    }
+    click(Form::save);
+    assert(voice().at("tencent_app_id") == "1259220000" &&
+           voice().at("tencent_secret_id") == "AKIDsyntheticSecretId" &&
+           voice().at("asr_tokens").at("tencent") == "synthetic-tencent-secret" &&
+           voice().at("asr_token") == "synthetic-tencent-secret" &&
+           voice().at("asr_endpoint") == "wss://asr.cloud.tencent.com/asr/v2");
+    // 切走再切回：SecretKey 留在 tencent 分槽，回到腾讯时显示的是同一份（分槽优先）。
+    RECT with_block{}; GetWindowRect(control(Form::resource), &with_block);
+    choose(Form::asr_provider,provider_index("asr","openai"));
+    assert(!IsWindowVisible(control(Form::tencent_app_id)));
+    RECT without_block{}; GetWindowRect(control(Form::resource), &without_block);
+    // 收起腾讯两行后后面的行整体上移（条件行机制），不是只隐藏控件、留下固定布局的空白。
+    assert(without_block.top < with_block.top);
+    choose(Form::asr_provider,provider_index("asr","tencent"));
+    assert(IsWindowVisible(control(Form::tencent_app_id)) && text(Form::asr_token) == "synthetic-tencent-secret");
+    // 清空令牌：平坦值和 tencent 分槽一起删，Server 不会再读到旧 SecretKey。
+    set(Form::asr_token,L""); click(Form::save);
+    assert(voice().at("asr_token") == "" && !voice().at("asr_tokens").contains("tencent"));
     choose(Form::asr_provider,provider_index("asr","doubao"));
     empty_devices = true; click(Form::device_refresh);
     assert(!IsWindowEnabled(control(Form::enabled)) && text(Form::device_status).find("未检测到麦克风") != std::string::npos);

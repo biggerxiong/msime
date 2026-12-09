@@ -72,6 +72,21 @@ int main() {
     assert(asr_request_format("doubao") == "doubao_websocket");
     assert(asr_request_format("local") == "local");
     assert(asr_request_format("system").empty());
+    // 腾讯云混元流式识别：官方地址固定、默认模型来自共享目录，路由只看服务而不是存着的地址。
+    assert(default_asr_endpoint("tencent") == "wss://asr.cloud.tencent.com/asr/v2");
+    assert(default_asr_model("tencent") == "Hy-ASR-3.0-preview");
+    assert(asr_request_format("TENCENT") == "tencent_websocket");
+    assert(!is_doubao_asr_provider("tencent"));
+    assert(voice_endpoint_is_websocket(default_asr_endpoint("tencent")));
+    assert(resolved_asr_endpoint("tencent", "https://api.openai.com/v1/audio/transcriptions") ==
+           default_asr_endpoint("tencent"));
+    assert(resolved_asr_endpoint("tencent", "") == default_asr_endpoint("tencent"));
+    // 不能误把腾讯的流式录音交给 multipart 识别；凭据已在开始前由独立会话签名。
+    bool streaming_rejected = false;
+    auto tencent_cancelled = std::make_shared<std::atomic_bool>(false);
+    try { recognize_cloud_asr({0.0f}, "tencent", default_asr_endpoint("tencent"), "Hy-ASR-3.0-preview", "fixture", "zh", tencent_cancelled); }
+    catch (const std::exception &) { streaming_rejected = true; }
+    assert(streaming_rejected);
     // 百炼的录音按 chat_audio 上限截取，录满的录音编码后正好不超过上限；其余服务仍是整句上传的上限。
     assert(batch_capture_sample_limit_for("bailian") == (chat_audio_max_wav_bytes - 44u) / 2u);
     assert(batch_capture_sample_limit_for("bailian") * 2u + 44u <= chat_audio_max_wav_bytes);

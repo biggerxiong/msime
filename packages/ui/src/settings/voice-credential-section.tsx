@@ -1,4 +1,5 @@
 import { CredentialActions } from "./credential-actions";
+import { ControlledInput } from "../core/controlled-input";
 import { DoubaoStreamEndpointSelect } from "./doubao-stream-endpoint-section";
 import { EndpointSettingField } from "./endpoint-setting-field";
 import { PasswordSettingField } from "./password-setting-field";
@@ -43,6 +44,7 @@ export function VoiceCredentialSection({
 }: VoiceCredentialSectionProps) {
   const {
     doubao,
+    tencent,
     legacy,
     stored,
     endpoint,
@@ -59,6 +61,8 @@ export function VoiceCredentialSection({
     editEndpoint,
     editToken,
     editAppKey,
+    editAppId,
+    editSecretId,
     save,
     clear,
   } = useVoiceCredentialEditor({
@@ -92,7 +96,7 @@ export function VoiceCredentialSection({
           />
         </SettingField>
       )}
-      {(!doubao || customEndpoint) && (
+      {!tencent && (!doubao || customEndpoint) && (
         <EndpointSettingField
           label={doubao ? "自定义接口地址" : "接口地址"}
           inputLabel={`${name}接口地址`}
@@ -100,6 +104,27 @@ export function VoiceCredentialSection({
           value={endpoint}
           onChange={editEndpoint}
         />
+      )}
+      {tencent && (
+        <>
+          <SettingField label="AppID" description="腾讯云控制台的数字 AppID，留空则保留已保存的值">
+            <ControlledInput
+              aria-label="腾讯云 AppID"
+              autoComplete="off"
+              value={input.appId ?? ""}
+              disabled={busy}
+              onChange={editAppId}
+            />
+          </SettingField>
+          <PasswordSettingField
+            label="SecretID"
+            inputLabel="腾讯云 SecretID"
+            description="留空则保留已保存的值"
+            value={input.secretId ?? ""}
+            disabled={busy}
+            onChange={editSecretId}
+          />
+        </>
       )}
       {legacy && (
         <PasswordSettingField

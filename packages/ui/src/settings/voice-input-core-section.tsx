@@ -22,6 +22,8 @@ export interface VoiceInputCoreSectionProps {
   macos: boolean;
   harmony: boolean;
   android: boolean;
+  /** Linux 的三项识别凭据写在私有的语音服务文件里。 */
+  linux?: boolean;
   /** 提供「Windows 系统识别」（SAPI 听写）。 */
   windows?: boolean;
   localVoiceAvailable: boolean;

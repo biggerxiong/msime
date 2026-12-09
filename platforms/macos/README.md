@@ -262,6 +262,8 @@ AI 候选与候选释义相互独立：与来源的 `ai_eligible` / `UpdateAiInp
 
 运行时与回退窗口共用的识别服务元数据读取 `shared/voice/VoiceProviderCatalog.h`，由共享 Rust 语音目录导出；在仓库根运行 `cargo run --quiet --locked -p msime-client-providers --example export_voice_provider_catalog -- --write` 更新，`--check` 逐字检查静态头。macOS 保留原有服务顺序，并在共享远程服务后追加系统与本地识别。`voice-provider-catalog` CTest 直接对照共享表与实际宿主公开接口，覆盖标题、默认地址/模型、云服务判断及大小写、空白、未知和空值查找；`voice-provider-settings-keys` 继续验证服务切换和首次润色策略。读取目录不访问配置、凭据或网络，不增加回退窗口功能。
 
+腾讯云混元在设置应用的「语音输入」里和其他识别服务一起选：把「识别服务」选成「腾讯云 · 混元」后填写 AppID、SecretID、SecretKey 和模型。SecretKey 同时写入平坦的 `asr_token` 和 `asr_tokens["tencent"]`，签名地址不落盘。候选项和默认模型读 `msime_client_voice_provider_catalog` 的同一个腾讯预设。冻结的 AppKit 通用回退页不新增腾讯控件：已选腾讯时只保留一个禁用的当前项，并说明凭据在设置应用里填写；保存只写润色和录音设备，不改 ASR 参数、ASR token 槽位或两个腾讯 ID，也不碰 ASR 钥匙串。其他非腾讯服务仍在回退页选择并保存自己的地址和模型。
+
 原生备用窗口修改的有效语音字段会回写共享 `voice_input` 偏好，避免与 Tauri 页面形成第二套配置；ASR 与润色 Token 都按 provider 槽位保存，切换 provider 会先保存旧槽位再加载新槽位，缺失槽位继续兼容旧扁平字段。豆包鉴权模式与 Tauri 同步支持新版 API Key 和旧版 App ID + Access Token，缺失或为空的模式即 API Key。文本润色开关同时维护 `polish_text` 与兼容的 `polish_enabled`，保证所有原生请求路径一致。损坏的 provider 值回退到安全首项，缺失或非法的本机默认值不会覆盖共享字段。凭据不纳入云端外观同步，CoreAudio 设备仍以稳定 UID 保存。共享快照写进 NSUserDefaults 之前，润色服务的原生回退值统一是 DeepSeek（`https://api.deepseek.com/chat/completions`、`deepseek-v4-flash`，定义在 `SharedVoicePreferences.h`），与共享层在 macOS 上的首次运行默认一致，原生语音设置窗口、备用 provider 窗口与录音请求不会各报一个 provider。
 
 录音提示音是产品自己的 `start.mp3` / `end.mp3`，CMake 直接从 `platforms/windows/installer/assets/audios/` 放进 bundle 的 `Resources/audios/`，仓库里不另存一份。`VoiceCuePlayer.mm` 启动时一次性解码为 `NSSound`，每次播放先 `stop` 再 `play`，与来源 `cue_player.cpp` 一样从头重播。某一个文件缺失或解码失败时该侧回落到系统的 Glass / Pop 并写一行日志，而来源此时不出声：这里宁可保留一个能听见的开始 / 结束反馈。`voice-cue-player` 与 `bundle-contents` 覆盖这两点。

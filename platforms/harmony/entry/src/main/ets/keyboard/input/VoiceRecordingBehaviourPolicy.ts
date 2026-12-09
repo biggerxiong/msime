@@ -5,7 +5,11 @@
  *
  * 提示音默认开，静音其他声音默认关，与共享 schema 一致。字段缺失说明是旧文档而不是用户的选择，所以取默认值，而不是看起来最安全的值。
  */
-import { DoubaoCredentialPolicy, VoiceInputConfiguration } from "./VoiceInputConfiguration";
+import {
+  DoubaoCredentialPolicy,
+  TencentCredentialPolicy,
+  VoiceInputConfiguration,
+} from "./VoiceInputConfiguration";
 import { VoiceRecognitionPolicy, VOICE_PAUSE_DEFAULT_MS } from "./VoiceRecognitionPolicy";
 
 export class VoiceRecordingBehaviourPolicy {
@@ -66,6 +70,14 @@ export class VoiceRecordingBehaviourPolicy {
    */
   static endsOnPause(voice: VoiceInputConfiguration): boolean {
     return VoiceRecordingBehaviourPolicy.keyboardStopsOnPause(voice);
+  }
+
+  /**
+   * 最终结果是否覆盖视图里已有的 partial。腾讯云下 final 就是服务端整句结果，空 final 也要覆盖；
+   * 其他服务保持只在 final 有文字时更新，空结果仍走原来的空完成提示。
+   */
+  static finalTextReplaces(voice: VoiceInputConfiguration, text: string, final: boolean): boolean {
+    return final && (text.length > 0 || TencentCredentialPolicy.attempted(voice));
   }
 
   /** Off unless asked for: taking the audio session away from whatever is playing is intrusive. */

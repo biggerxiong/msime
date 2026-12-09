@@ -781,7 +781,10 @@ impl UnixSocketProvider {
         .ok()
     }
 
-    /// Same stream as `voice_stream_with_options_feedback`, but a provider that refuses the recording with `voice_dependency_missing` and a known `detail` (`"websockets"`, `"recorder"` or `"local_asr"`) comes back as `Err(Some(detail))`, so hosts can tell the user what to install. Every other failure, including an unknown detail, is `Err(None)`; provider-supplied text never crosses this boundary.
+    /// 与 `voice_stream_with_options_feedback` 相同的流，但 provider 以 `voice_dependency_missing`
+    /// 和已知 `detail`（`"websockets"`、`"recorder"`、`"local_asr"` 或 `"host_api"`）拒绝录音时返回
+    /// `Err(Some(detail))`，让宿主提示缺什么。其他失败（包括未知 `detail`）一律 `Err(None)`；
+    /// provider 返回的自由文本永远不会穿过这个边界。
     #[cfg(unix)]
     #[allow(clippy::too_many_arguments)]
     pub fn voice_stream_with_options_diagnosed(
@@ -926,6 +929,7 @@ impl UnixSocketProvider {
                             Some("websockets") => Some("websockets"),
                             Some("recorder") => Some("recorder"),
                             Some("local_asr") => Some("local_asr"),
+                            Some("host_api") => Some("host_api"),
                             _ => None,
                         };
                     }

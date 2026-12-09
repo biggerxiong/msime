@@ -4617,7 +4617,20 @@ static const NSTimeInterval kPauseRerankSliceGap = 0.001;
     }
     return _candidateAnchorValid ? _candidateAnchorCaret : reported;
 }
-- (void)voiceProviderSettingsChanged:(NSNotification *)notification { (void)notification; _preferenceLoadState.reset(); _voicePermissionToken = nil; _voiceHoldShortcut.reset(); [self cancelLiveVoiceInput]; [self cancelDoubaoVoiceInput]; [self cancelHTTPVoiceInput]; if (_voiceService.active) [_voiceService cancelWithError:nil]; [_voiceOverlay dismissFailure]; [self persistVoicePreferences]; }
+- (void)voiceProviderSettingsChanged:(NSNotification *)notification {
+    _preferenceLoadState.reset();
+    _voicePermissionToken = nil;
+    _voiceHoldShortcut.reset();
+    [self cancelLiveVoiceInput];
+    [self cancelDoubaoVoiceInput];
+    [self cancelHTTPVoiceInput];
+    if (_voiceService.active) [_voiceService cancelWithError:nil];
+    [_voiceOverlay dismissFailure];
+    // 已选腾讯云时回退页只保存润色与录音设备；它带着拥有的字段来，不能再抓整组本机语音，
+    // 否则独立腾讯窗口刚写进共享文档的 ASR 值会被这里的旧快照 CAS 覆盖。
+    id fields = notification.userInfo[MSIMEVoiceProviderSettingsChangedFieldsKey];
+    [self persistVoicePreferencesForFields:[fields isKindOfClass:NSArray.class] ? fields : nil];
+}
 - (void)translationPreferencesSaved:(NSNotification *)notification {
     _preferenceLoadState.reset();
     [self applySharedToolbarPreferences:notification.userInfo];
@@ -4736,8 +4749,22 @@ static __weak MSIMEInputController *MSIMEQueuedPreferenceSaver;
     [self completePreferenceLoad:saved error:nil generation:_preferenceLoadState.generation session:_session client:_activeClient];
 }
 - (void)persistVoicePreferences {
+    [self persistVoicePreferencesForFields:nil];
+}
+- (void)persistVoicePreferencesForFields:(NSArray<NSString *> *)fields {
     if (!_preferencesDirectory) return;
-    MSIMEPendingVoiceSave = [MSIMEVoicePreferencesFromDefaults(NSUserDefaults.standardUserDefaults) copy];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSDictionary *snapshot = fields
+        ? MSIMEVoicePreferencesFromDefaultsForFields(defaults, fields)
+        : MSIMEVoicePreferencesFromDefaults(defaults);
+    // 局部保存不能覆盖已排队但尚未落盘的完整保存（用户刚切换服务或改过别的识别字段）。
+    // 把本次拥有的字段合并进待保存快照；反过来完整保存会带着所有字段覆盖旧的局部快照。
+    if (fields && MSIMEPendingVoiceSave) {
+        NSMutableDictionary *merged = [MSIMEPendingVoiceSave mutableCopy];
+        [merged addEntriesFromDictionary:snapshot];
+        snapshot = [merged copy];
+    }
+    MSIMEPendingVoiceSave = [snapshot copy];
     [self persistAppearancePreferences];
 }
 - (void)persistAppearancePreferences {
@@ -6010,7 +6037,9 @@ static NSUInteger MSIMEAdaptiveHighlightIndex(NSArray<NSDictionary *> *entries, 
 }
 - (BOOL)usesNativeDoubaoVoice {
     NSString *provider = [NSUserDefaults.standardUserDefaults stringForKey:@"MSIMEClientVoiceASRProvider"] ?: @"local";
-    return (!MSIMEVoiceProviderSocket() && [provider.lowercaseString isEqual:@"doubao"]) || [self usesLocalModelVoice];
+    return (!MSIMEVoiceProviderSocket() &&
+            ([provider.lowercaseString isEqual:@"doubao"] || [provider.lowercaseString isEqual:@"tencent"])) ||
+        [self usesLocalModelVoice];
 }
 - (void)dealloc {
     [MSIMEInputSessionRecoveryPanel dismissForDelegate:self];
@@ -6199,6 +6228,13 @@ static NSUInteger MSIMEAdaptiveHighlightIndex(NSArray<NSDictionary *> *entries, 
             if (!sent) [controller reportVoiceFailure:MSIMEVoiceFailureCapture];
             else if (!controller->_doubaoVoiceProcessing) {
                 [controller->_voiceOverlay setInputLevel:level];
+                // 腾讯流式到 300 秒才给出这个信号；在录音线程之外结束采集并排空末包。
+                id<MSIMEStreamingVoiceRequest> stream = liveRequest;
+                if ([stream respondsToSelector:@selector(recordingLimitReached)] &&
+                    stream.recordingLimitReached) {
+                    controller->_voiceHoldShortcut.reset();
+                    [controller finishDoubaoVoiceInput];
+                }
             }
         });
     } deviceUID:device error:&error]) { [self reportVoiceFailure:MSIMEVoiceFailureCapture]; return NO; }
@@ -6555,8 +6591,20 @@ static NSUInteger MSIMEAdaptiveHighlightIndex(NSArray<NSDictionary *> *entries, 
     if (_voiceService.active) { [_voiceService cancelWithError:nil]; [_voiceAudioMuter restore]; [_voiceOverlay setListening:NO]; return; }
     // Checked before any permission prompt or capture, where MSIME-Windows StartRecording checks it: without a token the recording could only fail after the user had spoken.
     NSUserDefaults *voiceDefaults = NSUserDefaults.standardUserDefaults;
-    if (MSIMEVoiceASRTokenMissing([voiceDefaults stringForKey:@"MSIMEClientVoiceASRProvider"],
-                                  [voiceDefaults stringForKey:@"MSIMEClientVoiceASRToken"], MSIMEVoiceProviderSocket() != nil)) {
+    NSString *primaryProvider = [voiceDefaults stringForKey:@"MSIMEClientVoiceASRProvider"];
+    NSString *primaryToken = [voiceDefaults stringForKey:@"MSIMEClientVoiceASRToken"];
+    // 腾讯三项凭据比通用的扁平 token 更具体：先报缺 AppID/SecretID/SecretKey，别把用户送去设置页填别的服务的 API Token。
+    NSString *tencentToken = MSIMEVoiceTokenForProvider(voiceDefaults,
+        @"MSIMEClientVoiceASRTokens", @"tencent", @"");
+    if (MSIMEVoiceTencentCredentialsMissing(primaryProvider,
+            [voiceDefaults stringForKey:@"MSIMEClientVoiceTencentAppID"],
+            [voiceDefaults stringForKey:@"MSIMEClientVoiceTencentSecretID"], tencentToken,
+            MSIMEVoiceProviderSocket() != nil)) {
+        [self reportVoiceFailure:MSIMEVoiceFailureProvider
+            detail:@"腾讯云语音识别缺少 AppID、SecretID 或 SecretKey，请在设置的「语音输入」里把「识别服务」选为「腾讯云 · 混元」并填写。"];
+        return;
+    }
+    if (MSIMEVoiceASRTokenMissing(primaryProvider, primaryToken, MSIMEVoiceProviderSocket() != nil)) {
         [self reportVoiceFailure:MSIMEVoiceFailureMissingToken];
         return;
     }
@@ -6578,6 +6626,7 @@ static NSUInteger MSIMEAdaptiveHighlightIndex(NSArray<NSDictionary *> *entries, 
         const uint64_t lease = socket.length ? MSIMENextVoiceSocketLease() : controller->_voiceGeneration;
         if (!lease) { [controller reportVoiceFailure:MSIMEVoiceFailureSession]; return; }
         NSDictionary *query = MSIMEVoiceQuery(defaults, lease, YES);
+        if (socket.length) query = MSIMEVoiceProviderSocketOptions(query);
         if (socket.length) {
             id token = [controller beginLiveVoiceWithOptions:query socket:socket];
             if (!token) return;

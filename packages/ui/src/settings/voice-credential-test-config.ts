@@ -66,6 +66,16 @@ export function asrServiceCredentialTestConfig(
       voiceInput.asr_token,
       ASR_PROVIDER_DEFAULTS,
     ),
+    ...(provider === "tencent"
+      ? {
+          app_id: voiceInput.tencent_app_id ?? "",
+          secret_id: voiceInput.tencent_secret_id ?? "",
+          token:
+            (voiceInput.asr_token ?? "").trim() || (voiceInput.asr_tokens?.tencent ?? "").trim(),
+          enable_itn: voiceInput.doubao_enable_itn !== false,
+          enable_punc: voiceInput.doubao_enable_punc !== false,
+        }
+      : {}),
     ...(provider === "doubao"
       ? {
           auth_mode: doubaoAuthMode,
@@ -86,6 +96,15 @@ export function asrServiceCredentialTestDisabled(
   voiceInput: VoiceInputPreferences,
   doubaoAuthMode: DoubaoAuthMode,
 ): boolean {
+  if (voiceInput.asr_provider === "tencent") {
+    const secretKey =
+      (voiceInput.asr_token ?? "").trim() || (voiceInput.asr_tokens?.tencent ?? "").trim();
+    return (
+      !(voiceInput.tencent_app_id ?? "").trim() ||
+      !(voiceInput.tencent_secret_id ?? "").trim() ||
+      !secretKey
+    );
+  }
   return (
     !voiceInput.asr_token?.trim() ||
     (voiceInput.asr_provider === "doubao" &&

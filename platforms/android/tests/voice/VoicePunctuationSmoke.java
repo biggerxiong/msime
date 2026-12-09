@@ -20,6 +20,8 @@ public final class VoicePunctuationSmoke {
             "an unknown mode reads as auto, as the shared layer does");
         check(VoicePunctuation.AUTO.equals(VoicePunctuation.mode(1)),
             "a non-string mode is not coerced");
+        check("omit_all".equals(VoicePunctuation.mode("  omit_all  ")),
+            "surrounding whitespace is trimmed like the shared parser");
         check("省略句末标点".equals(VoicePunctuation.label("omit_trailing"))
                 && "智能添加".equals(VoicePunctuation.label("from_a_newer_version")),
             "the settings row names the stored mode, and auto for anything else");

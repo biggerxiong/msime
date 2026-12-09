@@ -5,6 +5,25 @@ import type { ProviderDefaults } from "../core/provider-preset";
 
 export type { ProviderDefaults } from "../core/provider-preset";
 
+export const TENCENT_ASR_PROVIDER_ID = "tencent";
+export const TENCENT_ASR_PROVIDER_LABEL = "腾讯云 · 混元";
+
+/** 当前识别服务是否为腾讯云混元。 */
+export function isTencentAsrProvider(provider: string | undefined): boolean {
+  return provider === TENCENT_ASR_PROVIDER_ID;
+}
+
+/** 腾讯云 SecretKey 同时写平坦值和 `asr_tokens.tencent`。macOS 录音只读分槽，不借用别的服务留下的平坦值。 */
+export function tencentSecretKeyUpdate(
+  slots: TokenMap | undefined,
+  secretKey: string,
+): { asr_token: string; asr_tokens: TokenMap } {
+  const asr_tokens: TokenMap = { ...slots };
+  if (secretKey) asr_tokens[TENCENT_ASR_PROVIDER_ID] = secretKey;
+  else delete asr_tokens[TENCENT_ASR_PROVIDER_ID];
+  return { asr_token: secretKey, asr_tokens };
+}
+
 // 公开数组保留历史顺序；新增服务随后追加，显示选择器仍遵循 Rust 目录顺序。
 const serviceProviderOrder = [
   "openai",
@@ -17,6 +36,8 @@ const serviceProviderOrder = [
 ];
 export const ASR_SERVICE_PROVIDER_IDS: readonly string[] = voiceProviderCatalog.asr
   .map(({ id }) => id)
+  // 腾讯云是三项凭据，不走按单个 API Token 发 HTTP 的通用服务列表；下拉框仍从目录列出它。
+  .filter((id) => id !== TENCENT_ASR_PROVIDER_ID)
   .sort((left, right) => {
     const rank = (id: string) => {
       const index = serviceProviderOrder.indexOf(id);
@@ -61,6 +82,10 @@ export function asrProviderUpdate(
   },
 ) {
   const defaults = ASR_PROVIDER_DEFAULTS[provider];
+  const enteringTencent =
+    isTencentAsrProvider(provider) && !isTencentAsrProvider(current.asr_provider);
+  const leavingTencent =
+    isTencentAsrProvider(current.asr_provider) && provider !== TENCENT_ASR_PROVIDER_ID;
   const swapped = swapTokenSlot(
     current.asr_provider ?? "",
     provider,
@@ -82,6 +107,18 @@ export function asrProviderUpdate(
   if (provider === "system" || provider === "local") {
     update.asr_token = "";
     delete update.asr_tokens[provider];
+  }
+  // 与 Rust `provider_update` 一致：进入腾讯云时强制官方地址和目录默认模型，
+  // 离开时直接写目标服务的默认值；目标不需要地址（本地、系统、自定义或未知）就清空。
+  if (enteringTencent) {
+    update.asr_endpoint = defaults?.endpoint ?? "wss://asr.cloud.tencent.com/asr/v2";
+    update.asr_model = defaults?.model ?? "Hy-ASR-3.0-preview";
+    return update;
+  }
+  if (leavingTencent) {
+    update.asr_endpoint = defaults?.endpoint ?? "";
+    update.asr_model = defaults?.model ?? "";
+    return update;
   }
   if (!defaults) return update;
   const fields = fillProviderDefaults(

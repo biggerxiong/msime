@@ -1353,6 +1353,32 @@ struct SettingsWindow::State {
       return surface_row(Surface::voice, type, text, style, id, top, height);
     };
     voice_height = voice_form.create(row);
+    // 腾讯的 AppID、SecretID 两行只在识别服务是腾讯云时出现：登记成条件行（与候选页「自造词位置」同一机制），
+    // 收起时页面高度和后面的行一起扣掉，固定行布局不留空白。
+    const auto block = voice_form.tencent_rows_block();
+    if (block > 0) {
+      const auto tencent_rows = voice_form.tencent_rows();
+      size_t first = items.size(), last = 0;
+      bool found = false;
+      for (size_t index = 0; index < items.size(); ++index)
+        for (const auto control : tencent_rows)
+          if (control && items[index].handle == control) {
+            if (!found) first = index;
+            last = index;
+            found = true;
+          }
+      const auto offered = [this] {
+        if (!snapshot) return false;
+        const auto& preferences = snapshot->preferences();
+        const auto voice = preferences.find("voice_input");
+        if (voice == preferences.end() || !voice->is_object()) return false;
+        return voice::is_tencent_asr(control_text::wide(voice->value("asr_provider", std::string{})));
+      };
+      if (found) {
+        for (size_t index = first; index <= last; ++index) items[index].shown = offered;
+        items[first].block = block;
+      }
+    }
     voice_height = voice_models_form.create(row, voice_height + 24);
     voice_created = true;
     if (snapshot) { voice_form.refresh(snapshot->preferences()); voice_models_form.refresh_preferences(snapshot->preferences()); }

@@ -4868,6 +4868,8 @@ struct VoiceResult {
   std::string provider_error{};
   // 开始录音时的语音标点方式，最终结果上屏前按它处理（VoicePunctuation.h）。
   std::string punctuation_mode{"auto"};
+  // 腾讯等要求显式最终结果的 provider 为 false；默认保持普通 provider 的中间转写回退。
+  bool allow_partial = true;
 };
 struct VoiceFailureNotice {
   IBusEngine *engine;
@@ -5081,6 +5083,9 @@ void voice_start_impl(IBusEngine *engine) {
   const bool stream_inline_preedit = msime_voice_stream_inline_enabled(
       provider_options.value("stream_inline_preedit", false),
       provider_options.value("asr_provider", std::string{"local"}), "tsf");
+  // 按本次录音启动时快照里的 provider 决定是否只能用显式最终结果，之后改设置不影响这一轮。
+  const bool allow_partial = !msime_voice_requires_final_result(
+      provider_options.value("asr_provider", std::string{"local"}));
   const auto alive = s.alive;
   const auto provider_succeeded = std::make_shared<std::atomic_bool>(false);
   // Written by the stream task and read by the result callback, which the worker runs afterwards on the same thread.
@@ -5198,11 +5203,12 @@ void voice_start_impl(IBusEngine *engine) {
             result, nullptr);
       },
       [engine, alive, generation, session_id, focus_epoch, provider_succeeded, provider_error,
-       punctuation_mode](std::string text) {
+       punctuation_mode, allow_partial](std::string text) {
         auto *result = new VoiceResult{engine, alive, generation, focus_epoch, session_id, std::move(text),
                                        true, 0, !provider_succeeded->load()};
         result->provider_error = *provider_error;
         result->punctuation_mode = punctuation_mode;
+        result->allow_partial = allow_partial;
         g_idle_add_full(
             G_PRIORITY_DEFAULT,
             +[](gpointer data) -> gboolean {
@@ -5214,7 +5220,8 @@ void voice_start_impl(IBusEngine *engine) {
                                         result->focus_epoch))
                 return G_SOURCE_REMOVE;
               auto recognised_text = msime_voice_result_or_transcript(
-                  std::move(result->text), s.voice_transcript, s.voice_preedit);
+                  std::move(result->text), s.voice_transcript, s.voice_preedit,
+                  result->allow_partial);
               // 语音标点在退回中间转写之后处理，只剩标点、处理后为空时同样提示没有识别到文字，而不是把带标点的中间转写上屏。
               const bool recognised_before_punctuation = !recognised_text.empty();
               auto text = msime::linux_host::voice_punctuated(std::move(recognised_text),
@@ -5232,7 +5239,8 @@ void voice_start_impl(IBusEngine *engine) {
                   publish_mode(result->engine);
                   show_voice_failure(result->engine,
                                      result->provider_failed && !recognised_before_punctuation
-                                         ? msime_voice_provider_failure_notice(result->provider_error)
+                                         ? msime_voice_provider_failure_notice(result->provider_error,
+                                                                               !result->allow_partial)
                                          : "未识别到文字，请重新录音");
                   return G_SOURCE_REMOVE;
                 }

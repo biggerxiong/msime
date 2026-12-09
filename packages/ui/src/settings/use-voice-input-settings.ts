@@ -36,11 +36,13 @@ export function useVoiceInputSettings({
   const localVoiceAvailable = macos || localModelsAvailable;
   const localVoice = localVoiceAvailable && voiceInput.asr_provider === "local";
   const serviceVoice = !systemVoice && !localVoice;
+  // 腾讯云在「识别服务」里和其他服务一起选；不在列表里的未知服务仍按不可用处理。
   const harmonyUnsupportedAsr =
     harmony &&
     ![
       "doubao",
       "system",
+      "tencent",
       "openai",
       "siliconflow",
       "groq",

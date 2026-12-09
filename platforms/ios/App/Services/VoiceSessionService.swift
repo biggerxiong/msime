@@ -268,7 +268,7 @@ final class VoiceSessionService: ObservableObject {
     publish(.listening, request: id, text: current.text)
   }
 
-  /// 识别一段听写，按语音设置里选的服务：本地模型（没有下载模型时退回系统语音识别）、系统语音识别、豆包边说边识别，其他服务在说完后上传整段录音。点按开始的本地识别还按用户设的停顿时间和判停灵敏度在停顿后自己结束录音（#10310），与 Android、鸿蒙键盘里的本地识别一致；按住说话由松手结束，系统识别、豆包和上传式服务都不按停顿结束。
+  /// 识别一段听写，按语音设置里选的服务：本地模型（没有下载模型时退回系统语音识别）、系统语音识别、豆包和腾讯云边说边识别，其他服务在说完后上传整段录音。点按开始的本地识别还按用户设的停顿时间和判停灵敏度在停顿后自己结束录音（#10310），与 Android、鸿蒙键盘里的本地识别一致；按住说话由松手结束，系统识别、豆包、腾讯云和上传式服务都不按停顿结束。
   private func recognize(id: UUID, pcm: AsyncStream<Data>, configuration: CustomServiceConfiguration,
                          settings: VoicePolishSettings, tapStarted: Bool) async {
     let partial: @Sendable (String) -> Void = { text in
@@ -317,6 +317,12 @@ final class VoiceSessionService: ObservableObject {
         } else {
           result = try await SystemSpeechRecognizer.transcribe(pcm: pcm, language: settings.language, partial: partial)
         }
+      case .tencent:
+        // 腾讯云只有流式接口：不看旧的「边说边识别」开关，键盘后台听写始终走 live。SecretKey 只在 App 进程中读。
+        let token = try ServiceTokenStore.readTencentVoice()
+        result = try await CustomServiceClient.streamTencent(
+          configuration: configuration, token: token, client: Self.tencentClient(),
+          pcm: pcm, partial: partial)
       case .doubao where settings.streamLive:
         let url = try configuration.validatedURL(requiresModel: false, allowWebSocket: true)
         let token = try ServiceTokenStore.read(.voice, url: url)
@@ -397,6 +403,10 @@ final class VoiceSessionService: ObservableObject {
     DoubaoVoiceClient(transport: DoubaoWebSocketTransport(), codec: DoubaoHostFrameCodec.make(
       enableITN: configuration.doubaoEnableITN, punctuation: configuration.doubaoEnablePunctuation,
       DDC: configuration.doubaoEnableDDC, boostingTable: configuration.doubaoBoostingTableID))
+  }
+
+  private static func tencentClient() -> TencentVoiceClient {
+    TencentVoiceClient(transport: DoubaoWebSocketTransport(), codec: TencentHostCodec())
   }
 
   /// 设置里选用的本地模型，和 `LocalSpeechModelManager.selectedDirectory` 读同一个偏好；没有选或模型已经不在时为 nil。

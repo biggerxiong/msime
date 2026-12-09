@@ -245,3 +245,92 @@ fn clearing_fields_keeps_the_same_token_rules_and_does_not_mutate_the_source() {
     assert!(same.get("endpoint").is_none());
     assert!(same.get("model").is_none());
 }
+
+#[test]
+fn switching_into_tencent_forces_the_official_endpoint_and_preset_model() {
+    for (endpoint, model) in [
+        (
+            "https://api.openai.com/v1/audio/transcriptions",
+            "whisper-1",
+        ),
+        ("https://example.invalid/custom", "synthetic-model"),
+        ("", ""),
+    ] {
+        let patch = update(
+            ProviderService::Asr,
+            "tencent",
+            json!({
+                "provider":"openai", "endpoint":endpoint, "model":model,
+                "token":"synthetic-openai", "tokens":{"tencent":"synthetic-tencent"}
+            }),
+        );
+        assert_eq!(patch["endpoint"], "wss://asr.cloud.tencent.com/asr/v2");
+        assert_eq!(patch["model"], "Hy-ASR-3.0-preview");
+        assert_eq!(patch["token"], "synthetic-tencent");
+        assert_eq!(patch["tokens"]["openai"], "synthetic-openai");
+    }
+}
+
+#[test]
+fn switching_out_of_tencent_does_not_keep_its_endpoint_or_model() {
+    for (target, endpoint, model) in [
+        (
+            "openai",
+            "https://api.openai.com/v1/audio/transcriptions",
+            "whisper-1",
+        ),
+        (
+            "groq",
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            "whisper-large-v3-turbo",
+        ),
+        ("system", "", ""),
+        ("local", "", ""),
+        ("custom", "", ""),
+    ] {
+        let patch = update(
+            ProviderService::Asr,
+            target,
+            json!({
+                "provider":"tencent", "endpoint":"wss://asr.cloud.tencent.com/asr/v2",
+                "model":"16k_zh_en", "token":"synthetic-tencent",
+                "tokens":{"openai":"synthetic-openai"}
+            }),
+        );
+        assert_eq!(patch["endpoint"], endpoint, "{target}");
+        assert_eq!(patch["model"], model, "{target}");
+    }
+}
+
+#[test]
+fn clearing_into_or_out_of_tencent_still_clears_the_fields() {
+    for (target, provider) in [("tencent", "openai"), ("openai", "tencent")] {
+        let current: ProviderFields = serde_json::from_value(json!({
+            "provider":provider, "endpoint":"wss://example.invalid/stale",
+            "model":"synthetic-model", "token":"synthetic-current"
+        }))
+        .unwrap();
+        let patch = serde_json::to_value(provider_update(
+            ProviderService::Asr,
+            target,
+            &current,
+            ProviderFieldPolicy::Clear,
+        ))
+        .unwrap();
+        assert_eq!(patch["endpoint"], "", "{target}");
+        assert_eq!(patch["model"], "", "{target}");
+    }
+}
+
+#[test]
+fn staying_on_tencent_keeps_a_custom_model_and_replaces_the_endpoint() {
+    let patch = update(
+        ProviderService::Asr,
+        "tencent",
+        json!({"provider":"tencent", "endpoint":"wss://asr.cloud.tencent.com/asr/v2",
+            "model":"16k_zh"}),
+    );
+    assert_eq!(patch["endpoint"], "wss://asr.cloud.tencent.com/asr/v2");
+    // `16k_zh` 是候选模型但不是目录预设，和既有的自定义模型一样保留。
+    assert!(patch.get("model").is_none());
+}

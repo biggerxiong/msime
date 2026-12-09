@@ -31,6 +31,10 @@ public final class VoiceProviderCatalogDeviceSmoke extends LocalVoiceReadinessCh
         compareProviders(type, catalog, "polish", value.getJSONArray("polish"), 0);
         check("豆包".equals(type.getMethod("asrLabel", String.class).invoke(catalog, "doubao")),
             "JNI 的中文名称保持 UTF-8");
+        check("腾讯云 · 混元".equals(type.getMethod("asrLabel", String.class).invoke(catalog, "tencent")),
+            "发布目录可选腾讯云混元识别");
+        check("Hy-ASR-3.0-preview".equals(type.getMethod("defaultModel", String.class).invoke(catalog, "tencent")),
+            "发布目录给出腾讯云默认模型名");
         check("双向流式".equals(type.getMethod("doubaoEndpointLabel", String.class).invoke(catalog, "")),
             "留空取共享默认接口");
         List<?> endpoints = (List<?>) type.getMethod("doubaoEndpoints").invoke(catalog);

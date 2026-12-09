@@ -28,6 +28,12 @@ int main() {
     const auto bailian = batch_capture_sample_limit_for("bailian");
     REQUIRE(bailian * 2 + 44 <= chat_audio_max_wav_bytes && bailian > kRate * 210);
     REQUIRE(voice_batch_capture(kRate * 240, 3200, bailian).full);
+    // 腾讯云流式会话按 300 秒截尾：最后一个回调只留剩余预算，然后由控制线程 stop()。
+    constexpr std::size_t kTencentLimit = kRate * 300;
+    const auto tencent_edge = voice_batch_capture(kTencentLimit - 1600, 3200, kTencentLimit);
+    REQUIRE(tencent_edge.keep == 1600 && tencent_edge.full);
+    const auto tencent_late = voice_batch_capture(kTencentLimit, 3200, kTencentLimit);
+    REQUIRE(tencent_late.keep == 0 && tencent_late.full);
 
     // Below the limit everything is kept and the recording goes on.
     const auto early = voice_batch_capture(0, 3200, 10000);
@@ -66,6 +72,38 @@ int main() {
             voice_missing_endpoint_message);
     REQUIRE(voice_start_verdict({true, false, "t", "https://synthetic", "", ""}).message ==
             voice_missing_model_message);
+    // 腾讯云只按 provider 路由：地址固定，缺 AppID / SecretID 不录音，也不退回系统识别或其他服务。
+    const auto tencent_ready = voice_start_verdict(
+        {true, false, "t", "wss://asr.cloud.tencent.com/asr/v2", "", "", false, "", false,
+         true, "1259220000", "AKIDsyntheticSecretId"});
+    REQUIRE(tencent_ready.check == VoiceStartCheck::Ready);
+    REQUIRE(tencent_ready.message.empty());
+    REQUIRE(voice_start_verdict(
+                {true, false, "t", "wss://asr.cloud.tencent.com/asr/v2", "", "", false, "", false,
+                 true, "", "AKIDsyntheticSecretId"}).message ==
+            voice_tencent_missing_credentials_message);
+    REQUIRE(voice_start_verdict(
+                {true, false, "t", "wss://asr.cloud.tencent.com/asr/v2", "", "", false, "", false,
+                 true, "1259220000", ""}).message ==
+            voice_tencent_missing_credentials_message);
+    REQUIRE(voice_start_verdict(
+                {true, false, "", "wss://asr.cloud.tencent.com/asr/v2", "", "", false, "", false,
+                 true, "1259220000", "AKIDsyntheticSecretId"}).message ==
+            voice_tencent_missing_secret_key_message);
+    REQUIRE(voice_start_verdict(
+                {true, false, "", "wss://asr.cloud.tencent.com/asr/v2", "", "", false, "", false,
+                 true, "1259220000", "AKIDsyntheticSecretId"}).failure ==
+            VoiceFailure::MissingToken);
+    // 用户存下的其他服务地址不参与腾讯；调用方传入固定地址后仍然只接受 wss 官方基地址。
+    REQUIRE(voice_start_verdict(
+                {true, false, "t", "https://api.openai.com/v1/audio/transcriptions", "", "", false,
+                 "", false, true, "1259220000", "AKIDsyntheticSecretId"}).message ==
+            voice_tencent_start_message);
+    // 豆包和整句服务的行为不变。
+    REQUIRE(voice_start_verdict({true, true, "t", "wss://synthetic", "", "r"}).check ==
+            VoiceStartCheck::Ready);
+    REQUIRE(voice_start_verdict({true, false, "t", "https://synthetic", "m", ""}).check ==
+            VoiceStartCheck::Ready);
     // Doubao needs no model name, batch providers need no resource id.
     REQUIRE(voice_start_verdict({true, true, "t", "wss://synthetic", "", "r"}).check ==
             VoiceStartCheck::Ready);

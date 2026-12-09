@@ -16,7 +16,7 @@ Status: implemented
 
 `VoiceProviderCatalog.httpAsrEndpoint`、`httpAsrModel` 和 `httpAsrRequestFormat` 同样使用静态 switch。导出器遍历 `ASR_PROVIDERS`，通过真实 `voice::provider::asr_request_format` 只保留 `multipart` 与 `chat_audio`；豆包流式、本地、系统和未知服务不进入 HTTP 路径。`HttpAsrConfigurationPolicy` 同步读取这三项，未知 id 的默认值仍为 `null`，每次返回新的默认对象，provider 的大小写与空白继续按原样匹配。自定义地址、模型的 trim 与优先级、凭据槽位、请求预检、语种和请求体继续由原策略负责。构建工具的五个方法共用同一个字符串转义与 switch 渲染函数。
 
-Linux 的生成模块 `msime_voice_provider_catalog.py` 同步导出 `ASR_PROVIDERS`、`POLISH_PROVIDERS`、`DEFAULT_ENDPOINTS`、`DEFAULT_MODELS` 与 `REQUEST_FORMATS`。两类服务集合由 Rust 目录的默认模型表取键，保持原有 Python set/dict 形状；HTTP 格式使用同一个真实 `asr_request_format` 筛选结果，豆包仍在识别目录、但不在 HTTP 格式表，本地识别仍由宿主单独追加。消费者直接导入原有五个名称，私有配置、profile 校验、凭据、trim、自定义值优先和请求构造继续由宿主负责。生成模块与润色提示词模块一同安装在各版本的可执行文件目录，不增加 JSON 文件初始化或新的网络访问。
+Linux 的生成模块 `msime_voice_provider_catalog.py` 同步导出 `ASR_PROVIDERS`、`POLISH_PROVIDERS`、`DEFAULT_ENDPOINTS`、`DEFAULT_MODELS` 与 `REQUEST_FORMATS`。两类服务集合由 Rust 目录的默认模型表取键，保持原有 Python set/dict 形状；HTTP 格式使用同一个真实 `asr_request_format` 筛选结果，豆包仍在识别目录、但不在 HTTP 格式表，本地识别仍由宿主单独追加。消费者直接导入原有五个名称，私有配置、profile 校验、凭据、trim、自定义值优先和请求构造继续由宿主负责。生成模块与润色提示词模块一同安装在各版本的可执行文件目录，不增加 JSON 文件初始化或新的网络访问。腾讯云混元（`tencent`）在共享目录里，共享 React 的 `voice-provider-catalog.json` 也包含它，「识别服务」可以选中并填写三项凭据。Linux 把这三项写入 `voice-provider.json`。入口见[识别服务下拉框](../feature/2026-12-08-tencent-asr-settings-dropdown.md)。目录仍保留 tencent，供 C++/Swift/ArkTS 宿主与 Linux 生成模块使用。
 
 macOS 同步读取同一导出器生成的 `shared/voice/VoiceProviderCatalog.h`。共享表在 `msime::voice` 中以 C++17 `constexpr std::array` 持有识别服务的 id、标题、默认地址和模型，UTF-8 转为 `NSString` 时显式传入字节长度，沿用已有润色目录的静态头模式。宿主只保存历史 id 优先级，缺失服务不补回，新服务按共享目录顺序排在历史项之后，最后追加系统与本地识别；原有小写匹配、空白不 trim、未知值返回空串和云服务判断保持。目录在 `dispatch_once` 中投影为不可变数组，不增加 C ABI 初始化或 JSON 解析。首次润色仍按 macOS 的 DeepSeek 策略；冻结的 AppKit 回退窗口不增加功能。
 

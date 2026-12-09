@@ -36,10 +36,10 @@ public final class HttpAsrRecognizer {
     /**
      * Why a recognition did not produce text. The caller maps these onto its own outcomes.
      *
-     * <p>{@code BUSY} 和 {@code ENDED} 只由豆包流式给出：{@code BUSY} 是服务端自己的故障或过载（豆包错误码 550xxxxx、关闭帧 1011–1014），改配置没有用；{@code ENDED} 是服务端在最终结果之前没有报错就正常关闭了会话，多半是它那一侧的会话时长或空闲限制（#9886）。
+     * <p>{@code BUSY} 和 {@code ENDED} 只由豆包流式给出：{@code BUSY} 是服务端自己的故障或过载（豆包错误码 550xxxxx、关闭帧 1011–1014），改配置没有用；{@code ENDED} 是服务端在最终结果之前没有报错就正常关闭了会话，多半是它那一侧的会话时长或空闲限制（#9886）。{@code RATE_LIMITED} 目前只由腾讯云握手 HTTP 429 给出，表示稍后重试而不是改配置。{@code PACKET} 目前只由腾讯云错误码 4000 给出：服务端拒绝了某一个音频包（包太大或发得太快），和录音时长上限（{@code LIMIT}）不是一回事，提示不能说成「请缩短录音」。
      */
     public enum Failure {
-        PERMISSION, UNAVAILABLE, CANCELLED, NETWORK, TIMEOUT, SERVICE_TIMEOUT, LIMIT, SERVICE, BUSY, ENDED, EMPTY
+        PERMISSION, UNAVAILABLE, CANCELLED, NETWORK, TIMEOUT, SERVICE_TIMEOUT, LIMIT, SERVICE, BUSY, ENDED, EMPTY, RATE_LIMITED, PACKET
     }
 
     /** Thrown rather than returning null so a caller cannot mistake a failure for silence. */

@@ -2,6 +2,7 @@ export {};
 
 declare function require(name: "fs"): { readFileSync(path: string, encoding: "utf8"): string };
 declare function require(name: "module"): { stripTypeScriptTypes(source: string): string };
+declare const __dirname: string;
 
 interface VoiceView {
   voiceText: string;
@@ -21,7 +22,7 @@ function check(condition: boolean, message: string): void {
 
 // 执行真实的结果交付方法，只替换原生会话与时钟，避免在测试里另写一份收尾逻辑。
 const source = require("fs").readFileSync(
-  "platforms/harmony/entry/src/main/ets/keyboard/KeyboardView.ets",
+  `${__dirname}/../../../platforms/harmony/entry/src/main/ets/keyboard/KeyboardView.ets`,
   "utf8",
 );
 const start = source.indexOf("  private deliverVoice(");
@@ -117,6 +118,34 @@ review.view.deliverVoice("合成识别文本。");
 check(review.inserted.length === 0 && review.timers.length === 0, "审阅路径不直接上屏");
 check(review.view.voiceText === "合成识别文本", "审阅面板显示处理后的文本");
 check(review.view.voiceTextPunctuated, "审阅文本标记为已处理，提交时不再处理第二次");
+// 早松手没有有效音频：复用取消清理，不进入 deliverVoice 的空结果提示。
+const silentStart = source.indexOf("  private finishSilentVoice(");
+const silentEnd = source.indexOf("  private cancelVoice(", silentStart);
+check(silentStart >= 0 && silentEnd > silentStart, "没有找到静默收尾方法");
+interface SilentVoiceView {
+  voiceNotice: string;
+  cancelVoice(): void;
+  finishSilentVoice(): void;
+}
+const silentCompiled = require("module").stripTypeScriptTypes(
+  `class SilentVoiceView {${source.slice(silentStart, silentEnd)}\n}`,
+);
+const SilentView = new Function(
+  `${silentCompiled}; return SilentVoiceView;`,
+)() as new () => SilentVoiceView;
+let silentCancelled = 0;
+const silentView = new SilentView();
+Object.assign(silentView, {
+  voiceNotice: "正在聆听…",
+  cancelVoice(): void {
+    silentCancelled += 1;
+    this.voiceNotice = "已取消语音识别";
+  },
+});
+silentView.finishSilentVoice();
+check(silentCancelled === 1, "静默早松手复用现有取消清理");
+check(silentView.voiceNotice === "", "静默早松手不留下空结果或取消提示");
+
 console.log(
   "voice result lifecycle: changed punctuation closes the panel, stale results stay intact",
 );

@@ -3,7 +3,11 @@ import type {
   VoiceCredentialKind,
   VoiceProviderCredential,
 } from "../core/provider-credential-contracts";
-import { ASR_PROVIDER_DEFAULTS, doubaoStreamEndpointId } from "../voice/voice-providers";
+import {
+  ASR_PROVIDER_DEFAULTS,
+  doubaoStreamEndpointId,
+  isTencentAsrProvider,
+} from "../voice/voice-providers";
 import type { CredentialStatusMessageValue } from "./credential-status-message-model";
 import type { ProviderCredentialInput } from "./provider-credential-input";
 
@@ -32,6 +36,7 @@ export interface VoiceCredentialEditorModelOptions {
 
 export interface VoiceCredentialEditorModel {
   doubao: boolean;
+  tencent: boolean;
   legacy: boolean;
   stored: VoiceCredentialEntry | undefined;
   endpoint: string;
@@ -59,6 +64,7 @@ export function voiceCredentialEditorModel({
   busy,
 }: VoiceCredentialEditorModelOptions): VoiceCredentialEditorModel {
   const doubao = kind === "asr" && provider === "doubao";
+  const tencent = kind === "asr" && isTencentAsrProvider(provider);
   const legacy = doubao && authMode === "legacy";
   const stored = (kind === "asr" ? credentials?.voiceAsr : credentials?.voicePolish)?.find(
     (entry) => entry.provider === provider,
@@ -74,13 +80,18 @@ export function voiceCredentialEditorModel({
   const streamEndpoint = endpoint.trim() || ASR_PROVIDER_DEFAULTS.doubao.endpoint;
   return {
     doubao,
+    tencent,
     legacy,
     stored,
     endpoint,
     streamEndpoint,
     customEndpoint: doubaoStreamEndpointId(streamEndpoint) === "custom",
     name,
-    tokenLabel: doubao && !legacy ? "Doubao API Key" : `${name} API Token`,
+    tokenLabel: tencent
+      ? "腾讯云 SecretKey"
+      : doubao && !legacy
+        ? "Doubao API Key"
+        : `${name} API Token`,
     status: credentials?.voiceInvalid
       ? "现有 voice-provider.json 无效，语音服务不会启动；请修复或删除该文件"
       : !stored
@@ -91,7 +102,10 @@ export function voiceCredentialEditorModel({
     description: "保存后只写入用户配置目录的 voice-provider.json，由语音服务读取。",
     saveDisabled:
       busy ||
-      (!input.token.trim() && !stored) ||
+      (!input.token.trim() && !stored && !tencent) ||
+      (tencent &&
+        !stored &&
+        (!input.token.trim() || !input.appId?.trim() || !input.secretId?.trim())) ||
       (legacy && !input.appKey.trim() && stored?.authMode !== "legacy"),
     clearDisabled: busy,
   };
@@ -102,14 +116,17 @@ export function voiceCredentialSavePayload(
   options: VoiceCredentialEditorModelOptions,
 ): VoiceCredentialSaveInput {
   const { kind, provider, model, resourceId, authMode, input } = options;
-  const { doubao, legacy, endpoint } = voiceCredentialEditorModel(options);
+  const { doubao, tencent, legacy, endpoint } = voiceCredentialEditorModel(options);
   return {
     kind,
     provider,
-    endpoint,
+    // 腾讯云只接受官方基地址；留空让语音服务用目录默认地址，不把上一个服务的地址写进去。
+    endpoint: tencent ? "" : endpoint,
     model,
     ...(input.token.trim() ? { token: input.token } : {}),
     ...(legacy && input.appKey.trim() ? { appKey: input.appKey } : {}),
+    ...(tencent && input.appId?.trim() ? { appId: input.appId.trim() } : {}),
+    ...(tencent && input.secretId?.trim() ? { secretId: input.secretId.trim() } : {}),
     resourceId: doubao ? (resourceId ?? "") : "",
     authMode: doubao ? (authMode ?? "") : "",
   };

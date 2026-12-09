@@ -113,7 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (relative, content, semantic) in [
         (
             "packages/ui/src/voice/voice-provider-catalog.json",
-            generated,
+            generated.clone(),
             true,
         ),
         (

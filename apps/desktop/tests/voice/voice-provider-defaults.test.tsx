@@ -278,3 +278,69 @@ test("an unknown provider still swaps the token slot", () => {
   expect(update.asr_token).toBe("");
   expect(update.asr_tokens).toEqual({ openai: "openai-key" });
 });
+
+test("leaving Tencent writes the target's defaults instead of its own endpoint and model", () => {
+  const tencent = {
+    asr_provider: "tencent",
+    asr_endpoint: "wss://asr.cloud.tencent.com/asr/v2",
+    asr_model: "Hy-ASR-3.0-preview",
+    asr_token: "synthetic-tencent-secret-key",
+    asr_tokens: { openai: "synthetic-openai" },
+  };
+
+  const doubao = asrProviderUpdate("doubao", tencent);
+  expect(doubao.asr_endpoint).toBe(ASR_PROVIDER_DEFAULTS.doubao.endpoint);
+  expect(doubao.asr_model).toBe(ASR_PROVIDER_DEFAULTS.doubao.model);
+  expect(doubao.asr_token).toBe("");
+  // 腾讯的 SecretKey 留在腾讯槽位，不能跟着切到豆包。
+  expect(doubao.asr_tokens).toEqual({
+    tencent: "synthetic-tencent-secret-key",
+    openai: "synthetic-openai",
+  });
+
+  const openai = asrProviderUpdate("openai", tencent);
+  expect(openai.asr_endpoint).toBe(ASR_PROVIDER_DEFAULTS.openai.endpoint);
+  expect(openai.asr_model).toBe(ASR_PROVIDER_DEFAULTS.openai.model);
+  expect(openai.asr_token).toBe("synthetic-openai");
+});
+
+test("leaving Tencent clears the address and model when the target has no defaults", () => {
+  const tencent = {
+    asr_provider: "tencent",
+    asr_endpoint: "wss://asr.cloud.tencent.com/asr/v2",
+    asr_model: "Hy-ASR-3.0-preview",
+    asr_token: "synthetic-tencent-secret-key",
+    asr_tokens: {},
+  };
+
+  for (const provider of ["custom", "local", "system", "nonsense"]) {
+    const update = asrProviderUpdate(provider, tencent);
+    expect(update.asr_endpoint).toBe("");
+    expect(update.asr_model).toBe("");
+    expect(update.asr_token).toBe("");
+    expect(update.asr_tokens.tencent).toBe("synthetic-tencent-secret-key");
+  }
+});
+
+test("entering Tencent writes the official endpoint and the catalog model", () => {
+  const update = asrProviderUpdate("tencent", {
+    asr_provider: "openai",
+    asr_endpoint: "https://api.openai.com/v1/audio/transcriptions",
+    asr_model: "whisper-1",
+    asr_token: "synthetic-openai",
+    asr_tokens: {},
+  });
+  expect(update.asr_provider).toBe("tencent");
+  expect(update.asr_endpoint).toBe(ASR_PROVIDER_DEFAULTS.tencent.endpoint);
+  expect(update.asr_model).toBe(ASR_PROVIDER_DEFAULTS.tencent.model);
+  expect(update.asr_token).toBe("");
+  expect(update.asr_tokens).toEqual({ openai: "synthetic-openai" });
+});
+
+test("Tencent stays out of the generic single-token list and keeps catalog defaults", () => {
+  expect(ASR_SERVICE_PROVIDER_IDS).not.toContain("tencent");
+  expect(ASR_PROVIDER_DEFAULTS.tencent).toMatchObject({
+    endpoint: "wss://asr.cloud.tencent.com/asr/v2",
+    model: "Hy-ASR-3.0-preview",
+  });
+});

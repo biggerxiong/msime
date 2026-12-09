@@ -9058,10 +9058,15 @@ struct KeyboardView {
     KeyboardSession.shared.captureVoiceTarget();
     KeyboardSession.shared.setVoiceRecording(true);
     this.voiceRecognizer.start(voiceConfiguration.language || 'zh-CN', voiceConfiguration,
-      (text: string, final: boolean): void => {
+      (text: string, final: boolean, silent: boolean = false): void => {
+      if (final && silent) {
+        this.finishSilentVoice();
+        return;
+      }
       // 中间结果按「边说边显示」展示，最终结果始终进入上屏流程。
-      if (text.length > 0
-          && (final || VoiceRecordingBehaviourPolicy.showsInterimResults(voiceConfiguration))) {
+      if ((text.length > 0
+          && (final || VoiceRecordingBehaviourPolicy.showsInterimResults(voiceConfiguration)))
+          || VoiceRecordingBehaviourPolicy.finalTextReplaces(voiceConfiguration, text, final)) {
         this.voiceText = VoiceRecognitionPolicy.result(text);
         this.voiceTextPunctuated = false;
         if (!final && this.touchDesign()) {
@@ -9215,6 +9220,12 @@ struct KeyboardView {
       KeyboardSession.shared.setVoiceRecording(false);
       this.voiceNotice = '无法结束语音识别';
     }
+  }
+
+  /** 没有有效音频的早松手：按取消清理本次聆听，不提交旧 partial，也不留下空结果提示。 */
+  private finishSilentVoice(): void {
+    this.cancelVoice();
+    this.voiceNotice = '';
   }
 
   private cancelVoice(): void {

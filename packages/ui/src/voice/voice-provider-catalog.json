@@ -73,6 +73,14 @@
       "title": "MiniMax"
     },
     {
+      "documentation": "https://cloud.tencent.com/document/product/1093/135476",
+      "endpoint": "wss://asr.cloud.tencent.com/asr/v2",
+      "id": "tencent",
+      "model": "Hy-ASR-3.0-preview",
+      "models": ["Hy-ASR-3.0-preview", "16k_zh_en", "16k_zh"],
+      "title": "腾讯云 · 混元"
+    },
+    {
       "documentation": "",
       "endpoint": "",
       "id": "custom",

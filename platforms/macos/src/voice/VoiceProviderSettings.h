@@ -2,6 +2,9 @@
 #import <AppKit/AppKit.h>
 NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSNotificationName const MSIMEVoiceProviderSettingsDidChangeNotification;
+// 本次保存拥有的共享 voice_input 字段。只有已选腾讯云、只读识别参数的回退页保存才带这个键；
+// 其余保存照旧表示整组语音，通知接收方不要用局部字段覆盖待处理的完整选择。
+FOUNDATION_EXPORT NSString *const MSIMEVoiceProviderSettingsChangedFieldsKey;
 FOUNDATION_EXPORT NSArray<NSString *> *MSIMEVoiceASRProviderIDs(void);
 FOUNDATION_EXPORT NSArray<NSString *> *MSIMEVoiceASRProviderTitles(void);
 FOUNDATION_EXPORT NSString *MSIMEVoiceASRProviderDefaultEndpoint(NSString *provider);

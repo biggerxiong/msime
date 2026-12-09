@@ -1,6 +1,6 @@
 import Foundation
 
-/// 把「语音服务」选定的服务发布给键盘自己录音用（`KeyboardVoiceService`）。键盘里只做说完整段上传的联网识别：本地模型和系统识别要在 App 里跑，豆包走 App 的 WebSocket 会话，识别后润色要用 App 钥匙串里的润色密钥，这几种情况撤下发布，键盘照旧经后台会话交给 App。App 回到前台、保存语音服务、改语音设置后各刷新一次。
+/// 把「语音服务」选定的服务发布给键盘自己录音用（`KeyboardVoiceService`）。键盘里只做说完整段上传的联网识别：本地模型和系统识别要在 App 里跑，豆包和腾讯云走 App 的 WebSocket 会话（腾讯云只有流式接口，也没有整段上传的退路），识别后润色要用 App 钥匙串里的润色密钥，这几种情况撤下发布，键盘照旧经后台会话交给 App。App 回到前台、保存语音服务、改语音设置后各刷新一次。
 enum KeyboardVoicePublisher {
   /// `settings` 是共享文档里此刻的 `voice_input`：识别语言、提示音和识别后润色都从它来。
   static func refresh(settings: VoicePolishSettings, defaults: UserDefaults = .standard) {
@@ -19,7 +19,8 @@ enum KeyboardVoicePublisher {
                                     settings: VoicePolishSettings) -> KeyboardVoiceConfiguration? {
     switch configuration.voiceProvider {
     case .everyAPI, .openAI, .siliconFlow, .groq, .mistral, .bailian, .custom: break
-    case .local, .system, .doubao: return nil
+    // 豆包和腾讯云都要 App 里的 WebSocket 会话；腾讯云还只有流式接口，键盘不能自己录音后整段上传。
+    case .local, .system, .doubao, .tencent: return nil
     }
     guard !settings.polishEnabled, let url = try? configuration.validatedURL() else { return nil }
     return KeyboardVoiceConfiguration(
