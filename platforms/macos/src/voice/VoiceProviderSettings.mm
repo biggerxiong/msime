@@ -603,7 +603,7 @@ static void ShowNotice(NSTextField *label, NSString *message, NSColor *color)
         NSUInteger index = [providerIDs indexOfObject:@"custom"];
         if (index == NSNotFound) index = providerIDs.count > 2 ? providerIDs.count - 2 : 0;
         [providerIDs insertObject:@"tencent" atIndex:index];
-        [providerTitles insertObject:@"腾讯云 · 混元（请在「腾讯云语音识别…」中设置）" atIndex:index];
+        [providerTitles insertObject:@"腾讯云 · 混元" atIndex:index];
     }
     _formProviderIDs = [providerIDs copy];
     _formProviderTitles = [providerTitles copy];
@@ -672,7 +672,7 @@ static void ShowNotice(NSTextField *label, NSString *message, NSColor *color)
     ShowNotice(_recognitionNotice, nil, NSColor.systemRedColor);
     ShowNotice(_polishNotice, nil, NSColor.systemRedColor);
     if ([value.provider isEqual:@"tencent"])
-        ShowNotice(_recognitionNotice, @"腾讯云凭据请使用输入法菜单的「腾讯云语音识别…」设置。",
+        ShowNotice(_recognitionNotice, @"腾讯云的 AppID、SecretID 和 SecretKey 在设置应用的「语音输入」页，随「识别服务」填写。",
                    NSColor.secondaryLabelColor);
     _loading = NO;
 }

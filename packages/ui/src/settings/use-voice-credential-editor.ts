@@ -20,6 +20,8 @@ export interface VoiceCredentialEditorState extends VoiceCredentialEditorModel {
   editEndpoint: (endpoint: string) => void;
   editToken: (token: string) => void;
   editAppKey: (appKey: string) => void;
+  editAppId: (appId: string) => void;
+  editSecretId: (secretId: string) => void;
   save: () => void;
   clear: () => void;
 }
@@ -46,6 +48,8 @@ export function useVoiceCredentialEditor(
     },
     editToken: (token) => onChange({ token }),
     editAppKey: (appKey) => onChange({ appKey }),
+    editAppId: (appId) => onChange({ appId }),
+    editSecretId: (secretId) => onChange({ secretId }),
     save: () => {
       if (!model.saveDisabled) onSave(voiceCredentialSavePayload(options));
     },

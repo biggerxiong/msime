@@ -68,16 +68,35 @@ test("does not render an unavailable or non-service ASR test", () => {
   expect(screen.queryByRole("button")).toBeNull();
 });
 
-test("never sends Tencent through the generic ASR probe", () => {
-  const credentialTestControl = vi.fn(() => <button type="button">测试</button>);
+test("sends Tencent through its own ASR probe", () => {
+  const credentialTestControl = vi.fn((_service, label) => <button type="button">{label}</button>);
   render(
     <VoiceAsrServiceTestSection
       available
-      voiceInput={{ ...voiceInput, asr_provider: "tencent" }}
+      voiceInput={{
+        ...voiceInput,
+        asr_provider: "tencent",
+        asr_token: "",
+        tencent_app_id: "1259220000",
+        tencent_secret_id: "AKIDsyntheticSecretId",
+        asr_tokens: { tencent: "synthetic-tencent-secret-key" },
+      }}
       doubaoAuthMode="api_key"
       credentialTestControl={credentialTestControl}
     />,
   );
-  expect(credentialTestControl).not.toHaveBeenCalled();
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.getByRole("button", { name: "测试腾讯云识别配置" })).toBeTruthy();
+  expect(credentialTestControl).toHaveBeenCalledWith(
+    "voice.asr",
+    "测试腾讯云识别配置",
+    expect.objectContaining({
+      provider: "tencent",
+      app_id: "1259220000",
+      secret_id: "AKIDsyntheticSecretId",
+      token: "synthetic-tencent-secret-key",
+      enable_itn: true,
+      enable_punc: true,
+    }),
+    false,
+  );
 });

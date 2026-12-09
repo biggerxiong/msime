@@ -2,6 +2,8 @@
 
 Status: implemented
 
+设置入口见 [2026-12-08 识别服务下拉框](2026-12-08-tencent-asr-settings-dropdown.md)。本篇写协议、签名、分句和凭据。
+
 ## Problem
 
 用户希望接入腾讯云混元语音识别大模型 `Hy-ASR-3.0-preview`（中英+20种方言混合引擎，官方文档 `cloud.tencent.com/document/product/1093/135476` 与 `1093/48982`）。该模型目前仅提供实时语音识别（WebSocket）接口，没有一句话或整句上传的 HTTP 接口，不能复用 [百炼请求格式](2026-10-09-bailian-asr-request-format.md) 或 OpenAI multipart 的录完上传通道。同时，腾讯云实时识别与现有豆包 WebSocket 有三处本质差异：
@@ -12,37 +14,37 @@ Status: implemented
 
 ## Decision
 
-- 共享层新增识别服务 `tencent`（标题「腾讯云 · 混元」，默认接口 `wss://asr.cloud.tencent.com/asr/v2`，默认模型 `Hy-ASR-3.0-preview`，候选模型含 `Hy-ASR-3.0-preview`、`16k_zh_en`、`16k_zh`），加入 `client-core::preferences::ASR_PROVIDERS` 与 `client-providers::voice::provider_catalog::ASR_PROVIDERS`，并由 `export_voice_provider_catalog --write` 同步静态目录。出厂默认识别服务仍是 `local`，已有配置里的 `asr_provider` 原样沿用，不新增默认开启的联网行为。共享 React 设置页的目录 JSON 由同一导出工具滤掉 `tencent`，不新增凭据输入；共享 Rust、Linux Python 和 C++ 目录保留完整项。
+- 共享层新增识别服务 `tencent`（标题「腾讯云 · 混元」，默认接口 `wss://asr.cloud.tencent.com/asr/v2`，默认模型 `Hy-ASR-3.0-preview`，候选模型含 `Hy-ASR-3.0-preview`、`16k_zh_en`、`16k_zh`），加入 `client-core::preferences::ASR_PROVIDERS` 与 `client-providers::voice::provider_catalog::ASR_PROVIDERS`，并由 `export_voice_provider_catalog --write` 同步静态目录。出厂默认识别服务仍是 `local`，已有配置里的 `asr_provider` 原样沿用，不新增默认开启的联网行为。共享 React 的目录 JSON 含 `tencent`，设置页可以选它并填写凭据。共享 Rust、Linux Python 和 C++ 目录保留完整项。
 - `VoiceInputPreferences` 新增 `tencent_app_id` 与 `tencent_secret_id` 两个显式字段（空值不写进文档）；SecretKey 使用私有槽 `asr_token` / `asr_tokens["tencent"]`。三项都列入 `Preferences::credential_slots()` 与 `restored_to_defaults_for()`，诊断快照脱敏、设置文件导出排除和恢复默认设置与其他凭据一致。校验先 `trim`：AppID 是最多 64 字节的 ASCII 数字，SecretID 是最多 256 字节的 ASCII 字母数字、下划线或短横线，SecretKey 是有界、单行、非掩码占位的 ASCII 文本；偏好允许空值逐项保存，签名要求三项非空。`msime_client_tencent_asr_configuration_issue` 只按同一组规则做纯语法校验（含模型名），不联网、不签名、不判断账号是否开通模型；失败固定返回同一句错误，不回显输入。
 - `voice::provider::asr_request_format("tencent")` 返回 `ASR_REQUEST_TENCENT_WEBSOCKET`（`"tencent_websocket"`）。签名和分句解析集中在 `client-providers::voice::tencent_asr`，复用锁里已有的 `hmac 0.13.0` 与 `sha1 0.11.0`，不手写哈希。签名器只接受空或官方基地址（末尾 `/` 可选），主机和路径固定为 `asr.cloud.tencent.com/asr/v2/<AppID>`，其他主机、路径、端口、查询、用户信息或片段一律拒绝；每次开始识别用新的 UUID 和最多 10 位 `nonce` 生成一条 5 分钟有效的地址，`expired` 用 `checked_add`，一次会话一条、不复用。签名地址、原始请求和转写全文都是敏感数据，宿主不得记录、缓存、导出或落盘。
 - `mobile_voice_provider_configuration` 对 `tencent` 走早分支，只读自己的字段：旧的 `asr_endpoint`、豆包热词和 DDC 都不参与；模型为空时回退 `Hy-ASR-3.0-preview`，每次调用现取签名地址。返回 `request_format=tencent_websocket`、官方签名地址和空 `token`/`headers`。`MobileVoiceProviderConfiguration` 的手写 `Debug` 不输出地址、请求头、令牌或热词表；`host-api` 的 `msime_client_tencent_asr_websocket_url` 与 `msime_client_tencent_asr_decode_message` 把地址、原始请求和转写标为敏感数据。
 - 握手参数保持最小：`needvad=1` 固定开启，`convert_num_mode` 按 `doubao_enable_itn` 传 `1` 或 `0`，`filter_punc` 按 `doubao_enable_punc` 传 `0`（保留标点）或 `1`（过滤句末句号），`voice_format=1`（PCM），`engine_model_type` 取解析后的模型名；首版不传 `hotword_list`，也不把用户词库或前文带进握手。
 - 流式协议按腾讯云的要求：宿主先等 `code=0` 的业务握手，确认后才发送 16 kHz、单声道、16 位裸 PCM（约 200 ms 或 6400 字节一帧）；结束时先排空剩余偶数字节，再发文字帧 `{"type":"end"}`。分句数组使用 `Segment { text, stable }`：共享层校验 `code == 0`，只接受 `slice_type` 0/1/2，晚到的 0/1 不覆盖稳态句，空的 0/1 和空的稳态帧都不抹掉已有文字，2 重复帧幂等；`final=1` 允许不带结果，带结果时先更新再结束。宿主只认结束帧之后的最终结果，提前 final、错误帧、断开、取消和空最终都不上屏，也不退回中间转写。单次录音最多 300 秒；iOS 保留现有 60 秒听写上限，其他宿主更低的既有上限继续生效。
 - 凭据测试（`credential::tencent_asr`）接入 `credential::test_service` 的 `voice.asr` 分支：先等 `code=0` 的业务握手（握手另有超时，Ping/Pong 沿用整个会话的帧数、字节数和总超时），确认后才发送一帧 200 ms（6400 字节）合成静音与结束文本帧，读到有效 `final` 才判有效；错误、断开或提前 final 都不发音频，也不打开麦克风。错误提示按腾讯云错误码（`4002` 鉴权失败、`4003` 未开通、`4004/4005` 欠费或资源耗尽、`4006` 并发或限流）和 HTTP 401/403/429/5xx 分类，只含固定文字和数字码。
-- 设置页换服务补丁对腾讯云单独处理：用 FillDefaults 进入时强制官方端点与预设模型，离开时把目标服务的默认端点与模型写回（目标没有默认值时清空），Clear 仍只是明确清空；其他服务的切换语义不变。腾讯的 SecretKey 换走时留在 `asr_tokens.tencent`，不会跟着目标服务走。各平台只在原生入口接入，不复制签名或分句实现。
-- 模型留空仍表示运行时用目录默认模型，设置页不因此改写偏好。显示上，空的腾讯云模型画出目录里的 `model`（目录没有名字时画出 `Hy-ASR-3.0-preview`）：鸿蒙 `Select` 用 `.value(selectedModel())` 把当前名字画在按钮上；Android 模型行和对话框说明用 `TencentAsrCodec.displayedModel` 与 `VoiceProviderCatalog.defaultModel`；WinUI 下拉只在腾讯这一行把空值显示成该名字，选中后才写入；Win7 用输入框提示文字，不把名字填进编辑框。已经保存的自定义名字原样显示。其他服务的空模型仍是空白或「自定义…」。macOS 与 iOS 显示目录默认名。共享 React 不编辑腾讯模型。
+- 设置页换服务补丁对腾讯云单独处理：用 FillDefaults 进入时强制官方端点与预设模型，离开时把目标服务的默认端点与模型写回（目标没有默认值时清空），Clear 仍只是明确清空；其他服务的切换语义不变。腾讯的 SecretKey 换走时留在 `asr_tokens.tencent`，不会跟着目标服务走。各平台不复制签名或分句实现。
+- 模型留空仍表示运行时用目录默认模型，设置页不因此改写偏好。显示上，空的腾讯云模型画出目录里的 `model`（目录没有名字时画出 `Hy-ASR-3.0-preview`）：Android 模型行和对话框说明用 `TencentAsrCodec.displayedModel` 与 `VoiceProviderCatalog.defaultModel`；WinUI 下拉只在腾讯这一行把空值显示成该名字，选中后才写入；Win7 用输入框提示文字，不把名字填进编辑框。已经保存的自定义名字原样显示。其他服务的空模型仍是空白或「自定义…」。macOS、iOS 与共享 React 显示目录默认名。
 
 各平台的接入边界：
 
 | 平台 | 实际入口 | 边界 |
 | --- | --- | --- |
 | Windows | 原生语音设置（`platforms/windows/settings/main.cpp`、`settings/win7/VoiceForm.h`，规则在 `settings/VoiceSettings.h`） | 三项凭据；地址只读；模型留空时 WinUI 下拉和 Win7 输入框提示显示目录默认名，不改已保存的空值；SecretKey 同一次写平坦值与 `tencent` 分槽；开始前缺 AppID/SecretID 明确拒绝；单次 300 秒。 |
-| macOS | 输入法菜单「腾讯云语音识别…」的独立原生窗口（`platforms/macos/src/voice/TencentVoiceSettingsWindow.mm`） | 通用语音页只保存润色与录音设备；独立窗口编辑三项凭据和识别模型并读写同一偏好目录；流式请求复用现有语音通道；300 秒。不提供 ITN 与「保留句末句号」开关（按默认开启），与 iOS/Android/Harmony/Windows 的差异是已知边界，待 macOS 原生设置迁移时补齐。 |
-| Linux | 私有 `voice-provider.json`（`asr.provider:"tencent"` 与 `app_id`/`secret_id`/`token`），服务在 `platforms/linux/scripts/msime-linux-voice-provider` 与 `msime_voice_tencent.py` | Tauri 设置页只读识别并保留已有条目；IBus/Fcitx5 没有最终结果不上屏；缺 host API 固定提示；300 秒。 |
+| macOS | 设置应用「语音输入」的「识别服务」（共享 React） | 三项凭据、模型和两个开关写进共享 `voice_input`。冻结的 AppKit 回退页不增加输入框，已选腾讯时只留一个禁用的当前项。`TencentVoiceSettingsWindow.mm` 仍编进输入法，菜单不打开它。流式请求复用现有语音通道；300 秒。 |
+| Linux | 设置页「识别服务」写入私有 `voice-provider.json`（`app_id`/`secret_id`/`token`），服务在 `platforms/linux/scripts/msime-linux-voice-provider` 与 `msime_voice_tencent.py` | 留空的字段保留文件里已有的值；IBus/Fcitx5 没有最终结果不上屏；缺 host API 固定提示；300 秒。 |
 | Android | 原生语音设置 `platforms/android/java/app/msime/android/home/VoicePage.java` 与 `TencentVoiceSettingsRows.java` | 三项凭据；模型留空时行上和对话框显示目录默认名；流式会话在 `TencentAsrCodec`/`DoubaoStreamSession`；连接完成后即录音，握手前 PCM 进入本机队列；JNI 外层序列化壳与 1 MiB 原始消息分开；300 秒。 |
 | iOS | 原生「语音」设置（`platforms/ios/App/Sources/settings/FeatureSettingsViews.swift`、`App/Services/CustomService.swift`）与 `TencentVoiceClient.swift` | SecretKey 存钥匙串腾讯专有 scope；只走流式，不能退成整段上传；保留现有 60 秒听写上限。 |
-| HarmonyOS | 设置应用顶部「腾讯云语音」ArkUI 面板（`platforms/harmony/entry/src/main/ets/pages/TencentVoicePanel.ets`）与键盘 `HarmonyTencentRecognizer.ets` | 只配置三项凭据、模型和两个开关，不新增 WebView 桥接；模型下拉按钮显示当前模型名；采集与握手并行，握手前本机最多留 16 秒 PCM，未握手不发；300 秒。 |
-| 共享 React | `packages/ui/src/voice/voice-provider-catalog.json` | 导出时跳过 `tencent`，已选时只显示一个禁用的当前项；不新增面板或设置。 |
+| HarmonyOS | 设置页「识别服务」（共享 React）与键盘 `HarmonyTencentRecognizer.ets` | 三项凭据、模型和两个开关写进共享 `voice_input`，不新增 WebView 桥接。`TencentVoicePanel.ets` 仍编进设置应用，顶部没有打开它的按钮。采集与握手并行，握手前本机最多留 16 秒 PCM，未握手不发；300 秒。 |
+| 共享 React | `packages/ui/src/voice/voice-provider-catalog.json` | 目录含 `tencent`，下拉框可选。三项凭据在同一页填写。`ASR_SERVICE_PROVIDER_IDS` 不含它。 |
 
 ### 有效值与只读边界
 
 WinUI（`platforms/windows/settings/main.cpp`）的令牌输入框显示 Server 实际会用的值：**每个服务**在 `voice_input.asr_tokens` / `polish_tokens` 里的同名分槽优先（服务 id 大小写不敏感），分槽存在时即使为空也按它算，分槽不是字符串或不存在时才回退平坦的 `asr_token` / `polish_token`；一次编辑同时写平坦值和该服务的规范分槽、清掉大小写别名，清空时两处一起删，重新打开页面不会从旧分槽把值复活。设置页的「测试配置」和 Server 都按这个优先级取有效令牌（`current_voice_token` / `provider_token`），看到的值、发出的测试请求和真正录音用的密钥是同一份。这条规则不能只给腾讯：换一次服务，共享层 `provider_update` 就把当时那个服务的令牌写进分槽，若编辑非腾讯服务时只写扁平值，Server 读槽位、设置页和「测试」读扁平值，结果是测试通过而录音鉴权失败。
 
-macOS 的通用语音页在已选腾讯时只拥有润色与录音设备：读设置时不从钥匙串取 ASR 凭据，保存时只合并它拥有的润色与设备字段（`polishEnabled`、润色地址/模型/令牌/方案和 `captureDevice`），不写 `provider`、`endpoint`、`model`、`modelPath` 或 ASR 令牌，也不迁移、删除 ASR 钥匙串项。因此改麦克风或润色不会把旧 ASR 快照写回，也不会覆盖独立窗口的腾讯配置；三项凭据和模型在输入法菜单的独立原生窗口里读写同一偏好目录，保存用比较并交换重算补丁，模型为空时回落到共享目录的 `Hy-ASR-3.0-preview`。
+macOS 的冻结 AppKit 回退页在已选腾讯时只留一个禁用的当前项，说明凭据在设置应用里填写。保存只合并润色与录音设备（`polishEnabled`、润色地址/模型/令牌/方案和 `captureDevice`），不写 `provider`、`endpoint`、`model`、`modelPath` 或 ASR 令牌，也不迁移、删除 ASR 钥匙串项。三项凭据和模型在设置应用的「识别服务」里读写同一偏好目录。
 
-共享 React 页面把腾讯当作“已选但不在 Web UI 编辑”的服务：目录导出和通用服务列表都不含它，当前值是腾讯时下拉框只补一个禁用的当前项用于显示服务名，说明文字指向原生入口，不画地址、模型、令牌或通用「测试配置」。切到别的服务由 `asrProviderUpdate` 写目标服务的默认地址和模型（目标没有默认值时清空），腾讯的 SecretKey 留在 `asr_tokens.tencent`，不混进目标服务；没有新增任何 Web UI 设置。
+共享 React 把 `tencent` 放进语音目录 JSON，「识别服务」可以选它。`ASR_SERVICE_PROVIDER_IDS` 不含它，那份列表只服务一个 API Token 的 HTTP 识别。选中后在同一页填写三项凭据；SecretKey 写入 `asr_token` 与 `asr_tokens.tencent`。切到别的服务时 SecretKey 留在 `asr_tokens.tencent`。
 
-Linux 的 Tauri 设置页把 `voice-provider.json` 里的腾讯条目当只读：能识别主槽和 `asr_profiles.tencent`，按三项凭据、官方地址和模型校验，展示状态时不带出私有字段；通用表单不能创建或改写腾讯条目，保存其他识别或润色服务时保留腾讯条目的三项凭据和手写附加字段。分槽条目落盘时按既有布局不写 `provider`（`place_voice_entries` 会删掉，读取时再补回），主槽条目逐字保留。
+Linux 的 Tauri 设置页在选中腾讯云时写入 `voice-provider.json` 的 `app_id`、`secret_id` 和 `token`。留空的字段保留文件里已有的值，新建条目必须三项都有。保存其他识别或润色服务时保留腾讯条目的三项凭据和手写附加字段。分槽条目落盘时按既有布局不写 `provider`（`place_voice_entries` 会删掉，读取时再补回），主槽条目逐字保留。
 
 ### 流式失败与收尾
 
@@ -64,7 +66,7 @@ Windows 7 的 `windows7-websocket-runtime` 由现有 CTest 经 `tests/tools/run_
 
 Windows 的腾讯读线程不把「一段时间没有新帧」当成断线。WinHTTP 的 `ERROR_WINHTTP_TIMEOUT` 与 Windows 7 curl 的 30 秒读截止经 `Windows7WebSocket::receive` / `ReceiveMessage` 的 `idle` 区分出来，读线程再等一轮。真正的断线仍是错误、关闭帧或发送失败。腾讯云在静音期不下发帧；若把读超时当成断线，按住不出声约 30 秒就会报「连接中断（错误码 9）」。重试只发生在发 end 之前。已开始收尾时读超时就退出，避免发送线程等 final 时 `join` 一直阻塞。取消之后的收尾延迟不超过一次 30 秒读截止。豆包的读循环仍把静音约 30 秒当成断线。WinHTTP 在 WebSocket 升级后是否仍执行接收超时无法离线确认；两种行为都不把静音判成断线。读超时重试可能丢掉半帧，结果帧很小，尚未在真机复现。
 
-令牌分槽按服务通用，规则见「有效值与只读边界」。`asr_token_edit`、`ordered_provider_slots` 和 `is_tencent_asr` 对 provider 大小写不敏感；存成 `Tencent` 仍走腾讯分支。macOS 通用语音页保存时以磁盘上当前的 `MSIMEClientVoiceASRTokens` 为基底，只更新当前服务一格。独立腾讯窗口关闭时重新读磁盘上的 provider：当前服务是腾讯才提交校验通过的未保存编辑；保存失败或校验不通过时留在窗口，或先明确放弃。当前不是腾讯时关闭不落盘，也不把识别服务切回去。发送过慢单独报「网络发送过慢」。腾讯请求的读超时覆盖 300 秒录音，静音不按 30 秒断线。
+令牌分槽按服务通用，规则见「有效值与只读边界」。`asr_token_edit`、`ordered_provider_slots` 和 `is_tencent_asr` 对 provider 大小写不敏感；存成 `Tencent` 仍走腾讯分支。macOS 通用语音页保存时以磁盘上当前的 `MSIMEClientVoiceASRTokens` 为基底，只更新当前服务一格。`TencentVoiceSettingsWindow` 仍编进输入法，菜单不打开它。发送过慢单独报「网络发送过慢」。腾讯请求的读超时覆盖 300 秒录音，静音不按 30 秒断线。
 
 鸿蒙系统返回键与面板「返回」一样，先问未保存的修改。面板打开期间到达的页面跳转先记下，面板关闭后再补上。「测试连接」先解开共享 C ABI 的 `{ok,value:{ok,message}}` 外层信封，再读凭据结论。
 

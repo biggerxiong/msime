@@ -1019,7 +1019,6 @@ struct Settings {
         Button('自定义双拼').onClick((): void => { this.showCustomShuangpin = true; })
         Button('九键四向滑动').onClick((): void => { this.showNineKeyFlick = true; })
         if (this.privacyGranted) {
-          Button('腾讯云语音').onClick((): void => { this.showTencentVoice = true; })
           Button('词库分组').onClick((): void => { this.showDictionaryGroups = true; })
         }
       }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -3204,7 +3203,12 @@ class SettingsBridge {
       return this.chatCredential(request.config);
     }
     if (request.service === 'voice.asr') {
-      if ((request.config.provider ?? '').trim() === 'doubao') {
+      const provider: string = (request.config.provider ?? '').trim();
+      // 腾讯云是签名后的 WebSocket，页面上的 HTTP 探测对不上；交给共享层的同一套测试。
+      if (provider === 'tencent') {
+        return this.testApiCredentialOnWorker(requestDocument);
+      }
+      if (provider === 'doubao') {
         return this.doubaoCredential(request.config);
       }
       return this.asrCredential(request.config);

@@ -29,8 +29,8 @@ const TENCENT_FILE: &str = "tencent-provider.json";
 const VOICE_FILE: &str = "voice-provider.json";
 /// The voice provider's `LOCAL_PROVIDER`: on-device recognition, whose file entry, when a user writes one, carries only the provider name.
 const LOCAL_ASR_PROVIDER: &str = "local";
-/// 语音服务的 `ASR_PROVIDERS` 与 `POLISH_PROVIDERS`。腾讯只用于读取已由私有配置写好的条目，
-/// 不加入通用 React 凭据写入口；润色仍没有腾讯服务。
+/// 语音服务的 `ASR_PROVIDERS` 与 `POLISH_PROVIDERS`。腾讯云和别的识别服务一样由设置页写入；
+/// 润色仍没有腾讯服务。
 const ASR_PROVIDERS: [&str; 8] = [
     "openai",
     "groq",
@@ -177,6 +177,10 @@ pub(crate) struct VoiceCredential<'a> {
     pub token: Option<&'a str>,
     /// Doubao legacy console authentication only.
     pub app_key: Option<&'a str>,
+    /// 腾讯云 AppID。`None` 或空白表示保留已保存的值。
+    pub app_id: Option<&'a str>,
+    /// 腾讯云 SecretID。`None` 或空白表示保留已保存的值。
+    pub secret_id: Option<&'a str>,
     pub resource_id: &'a str,
     pub auth_mode: &'a str,
 }
@@ -314,6 +318,14 @@ fn trim_pasted(value: &str) -> &str {
 /// 腾讯条目的裁剪与共享 Rust、Python 运行期一致：Unicode White_Space，而不是只有 ASCII 空白。
 fn trim_tencent(value: &str) -> &str {
     value.trim()
+}
+
+/// 腾讯云的一项凭据：这次提交了非空值就用它，否则保留文件里已有的值。
+fn tencent_kept_field(incoming: Option<&str>, entry: &Map<String, Value>, key: &str) -> String {
+    match incoming.map(trim_tencent) {
+        Some(value) if !value.is_empty() => value.to_owned(),
+        _ => trim_tencent(entry_text(entry, key)).to_owned(),
+    }
 }
 
 /// A secret as the provider accepts it: printable ASCII, and not an obvious placeholder.
@@ -570,7 +582,7 @@ fn doubao_field_ok(value: &str) -> bool {
     value.len() <= MAX_DOUBAO_FIELD && is_ascii_graphic(value)
 }
 
-/// 腾讯混元只从所有者专用的私有配置手工接入；设置页只读取和校验已有条目。
+/// 腾讯混元条目：三项凭据由设置页写入 `voice-provider.json`，和别的识别服务同一份文件。
 fn is_tencent_asr_entry(kind: VoiceKind, entry: &Map<String, Value>) -> bool {
     kind == VoiceKind::Asr && entry_text(entry, "provider") == "tencent"
 }
@@ -776,54 +788,80 @@ pub(crate) fn save_voice_in(
     let mut voice = voice_entries(&document, kind)?;
     let provider = voice_provider_id(trim_pasted(credential.provider))
         .ok_or(CredentialError::InvalidProvider)?;
-    // 本地识别没有凭据可存。腾讯有三项私有字段，这里只读取；通用 React 表单不能创建或覆盖这种条目。
-    if !kind.providers().contains(&provider.as_str()) || provider == "tencent" {
+    // 本地识别没有凭据可存。腾讯云走下面的三项字段，不在这里拒绝。
+    if !kind.providers().contains(&provider.as_str()) {
         return Err(CredentialError::InvalidProvider);
     }
     let mut entry = voice.entries.remove(&provider).unwrap_or_default();
-    let token = match credential.token.map(trim_pasted) {
-        Some(token) => token.to_owned(),
-        None => trim_pasted(entry_text(&entry, "token")).to_owned(),
-    };
-    if token.is_empty() {
-        return Err(CredentialError::TokenRequired);
-    }
     entry.insert("provider".into(), Value::String(provider.clone()));
-    entry.insert("token".into(), Value::String(token));
-    for (key, value) in [
-        ("endpoint", credential.endpoint),
-        ("model", credential.model),
-    ] {
-        let value = trim_pasted(value);
-        if value.is_empty() {
-            entry.remove(key);
-        } else {
-            entry.insert(key.into(), Value::String(value.to_owned()));
+    if provider == "tencent" {
+        let app_id = tencent_kept_field(credential.app_id, &entry, "app_id");
+        let secret_id = tencent_kept_field(credential.secret_id, &entry, "secret_id");
+        let token = tencent_kept_field(credential.token, &entry, "token");
+        if app_id.is_empty() || secret_id.is_empty() || token.is_empty() {
+            return Err(CredentialError::TokenRequired);
         }
-    }
-    if kind == VoiceKind::Asr && provider == "doubao" {
-        let mode = if credential.auth_mode == "legacy" {
-            "legacy"
-        } else {
-            "api_key"
-        };
-        entry.insert("doubao_auth_mode".into(), Value::String(mode.into()));
-        if mode == "legacy" {
-            if let Some(app_key) = credential.app_key.map(trim_pasted) {
-                entry.insert("app_key".into(), Value::String(app_key.to_owned()));
+        entry.insert("app_id".into(), Value::String(app_id));
+        entry.insert("secret_id".into(), Value::String(secret_id));
+        entry.insert("token".into(), Value::String(token));
+        for (key, value) in [
+            ("endpoint", credential.endpoint),
+            ("model", credential.model),
+        ] {
+            let value = trim_tencent(value);
+            if value.is_empty() {
+                entry.remove(key);
+            } else {
+                entry.insert(key.into(), Value::String(value.to_owned()));
             }
-        } else {
-            entry.remove("app_key");
         }
-        let resource_id = trim_pasted(credential.resource_id);
-        if resource_id.is_empty() {
-            entry.remove("resource_id");
-        } else {
-            entry.insert("resource_id".into(), Value::String(resource_id.to_owned()));
-        }
-    } else {
         for key in ["app_key", "resource_id", "doubao_auth_mode"] {
             entry.remove(key);
+        }
+    } else {
+        let token = match credential.token.map(trim_pasted) {
+            Some(token) => token.to_owned(),
+            None => trim_pasted(entry_text(&entry, "token")).to_owned(),
+        };
+        if token.is_empty() {
+            return Err(CredentialError::TokenRequired);
+        }
+        entry.insert("token".into(), Value::String(token));
+        for (key, value) in [
+            ("endpoint", credential.endpoint),
+            ("model", credential.model),
+        ] {
+            let value = trim_pasted(value);
+            if value.is_empty() {
+                entry.remove(key);
+            } else {
+                entry.insert(key.into(), Value::String(value.to_owned()));
+            }
+        }
+        if kind == VoiceKind::Asr && provider == "doubao" {
+            let mode = if credential.auth_mode == "legacy" {
+                "legacy"
+            } else {
+                "api_key"
+            };
+            entry.insert("doubao_auth_mode".into(), Value::String(mode.into()));
+            if mode == "legacy" {
+                if let Some(app_key) = credential.app_key.map(trim_pasted) {
+                    entry.insert("app_key".into(), Value::String(app_key.to_owned()));
+                }
+            } else {
+                entry.remove("app_key");
+            }
+            let resource_id = trim_pasted(credential.resource_id);
+            if resource_id.is_empty() {
+                entry.remove("resource_id");
+            } else {
+                entry.insert("resource_id".into(), Value::String(resource_id.to_owned()));
+            }
+        } else {
+            for key in ["app_key", "resource_id", "doubao_auth_mode"] {
+                entry.remove(key);
+            }
         }
     }
     validate_voice_entry(kind, &entry)?;
@@ -843,7 +881,6 @@ pub(crate) fn save_voice_in(
 }
 
 /// 删除一项语音凭据。识别与润色可各自单独删除（provider 接受只含识别或只含润色的文件），最后一项删完时删除文件。
-/// 腾讯混元条目由所有者手写的私有配置维护，和写入一样拒绝删除，设置页的「只读」由此落在 Rust 层。
 pub(crate) fn clear_voice_in(
     directory: &Path,
     kind: VoiceKind,
@@ -859,10 +896,6 @@ pub(crate) fn clear_voice_in(
     let mut voice = voice_entries(&document, kind)?;
     let provider =
         voice_provider_id(trim_pasted(provider)).ok_or(CredentialError::InvalidProvider)?;
-    // 腾讯混元条目只从所有者专用的私有配置手工维护：与 save_voice_in 对称，清除也拒绝，读路径照常。
-    if provider == "tencent" {
-        return Err(CredentialError::InvalidProvider);
-    }
     if voice.entries.remove(&provider).is_none() {
         return Ok(());
     }
@@ -1085,6 +1118,8 @@ pub async fn save_voice_provider_credential(
     model: String,
     token: Option<String>,
     app_key: Option<String>,
+    app_id: Option<String>,
+    secret_id: Option<String>,
     resource_id: String,
     auth_mode: String,
 ) -> Result<VoiceSaveResponse, crate::CommandError> {
@@ -1098,6 +1133,8 @@ pub async fn save_voice_provider_credential(
                 model: &model,
                 token: token.as_deref(),
                 app_key: app_key.as_deref(),
+                app_id: app_id.as_deref(),
+                secret_id: secret_id.as_deref(),
                 resource_id: &resource_id,
                 auth_mode: &auth_mode,
             },
@@ -1443,6 +1480,8 @@ mod tests {
             model,
             token,
             app_key: None,
+            app_id: None,
+            secret_id: None,
             resource_id: "",
             auth_mode: "",
         }
@@ -1675,9 +1714,9 @@ mod tests {
             })),
         )
         .unwrap();
-        save_voice_in(root, &voice(VoiceKind::Asr, "openai", "gpt-4o-mini", None)).unwrap();
+        save_voice_in(&root, &voice(VoiceKind::Asr, "openai", "gpt-4o-mini", None)).unwrap();
         save_voice_in(
-            root,
+            &root,
             &voice(VoiceKind::Polish, "deepseek", "deepseek-v4-flash", None),
         )
         .unwrap();
@@ -1688,7 +1727,7 @@ mod tests {
         expected.as_object_mut().unwrap().remove("provider");
         assert_eq!(document["asr_profiles"]["tencent"], expected);
         assert_eq!(document["asr"]["provider"], "openai");
-        assert!(!status_in(root).unwrap().voice_invalid);
+        assert!(!status_in(&root).unwrap().voice_invalid);
     }
 
     #[test]
@@ -1755,7 +1794,7 @@ mod tests {
             let mut entry = tencent_voice_entry();
             entry[key] = Value::String(value.into());
             assert_eq!(
-                validate_tencent_entry(&entry),
+                validate_tencent_entry(entry.as_object().unwrap()),
                 Err(expected),
                 "{key}: {value}"
             );
@@ -1764,7 +1803,7 @@ mod tests {
         let mut entry = tencent_voice_entry();
         entry["endpoint"] = Value::String(DEFAULT_ENDPOINT.into());
         entry["model"] = Value::String(String::new());
-        assert_eq!(validate_tencent_entry(&entry), Ok(()));
+        assert_eq!(validate_tencent_entry(entry.as_object().unwrap()), Ok(()));
         // 边缘是 Unicode 空白（Python 运行期也会裁掉）时，校验与运行期一致地接受。
         let mut entry = tencent_voice_entry();
         entry["app_id"] = Value::String("\u{85}1259220000\u{a0}".into());
@@ -1772,11 +1811,11 @@ mod tests {
         entry["token"] = Value::String("\u{85}syntheticSecretKey\u{a0}".into());
         entry["model"] = Value::String("\u{3000}Hy-ASR-3.0-preview\u{85}".into());
         entry["endpoint"] = Value::String(format!("\u{85}{DEFAULT_ENDPOINT}\u{3000}"));
-        assert_eq!(validate_tencent_entry(&entry), Ok(()));
+        assert_eq!(validate_tencent_entry(entry.as_object().unwrap()), Ok(()));
     }
 
     #[test]
-    fn generic_voice_save_never_creates_a_tencent_entry_or_tmt_token() {
+    fn voice_save_writes_tencent_credentials_without_touching_tmt() {
         let temp = directory();
         let root = temp.path();
         let tmt_path = root.join(TENCENT_FILE);
@@ -1786,20 +1825,47 @@ mod tests {
         )
         .unwrap();
         let before = read(&tmt_path);
+        // 只有 SecretKey 时还不能建条目：AppID 和 SecretID 也是签名必需的。
         assert_eq!(
             save_voice_in(
                 root,
                 &voice(VoiceKind::Asr, "tencent", "", Some("syntheticSecretKey"))
             ),
-            Err(CredentialError::InvalidProvider)
+            Err(CredentialError::TokenRequired)
         );
         assert!(!root.join(VOICE_FILE).exists());
+        let mut created = voice(
+            VoiceKind::Asr,
+            "tencent",
+            "Hy-ASR-3.0-preview",
+            Some("syntheticSecretKey"),
+        );
+        created.app_id = Some("1259220000");
+        created.secret_id = Some("AKIDsyntheticSecretId");
+        created.endpoint = DEFAULT_ENDPOINT;
+        save_voice_in(root, &created).unwrap();
+        let document = read(&root.join(VOICE_FILE));
+        assert_eq!(document["asr"]["provider"], "tencent");
+        assert_eq!(document["asr"]["app_id"], "1259220000");
+        assert_eq!(document["asr"]["secret_id"], "AKIDsyntheticSecretId");
+        assert_eq!(document["asr"]["token"], "syntheticSecretKey");
+        assert_eq!(document["asr"]["model"], "Hy-ASR-3.0-preview");
         assert_eq!(read(&tmt_path), before);
         assert!(status_in(root).unwrap().tencent.is_some());
+        // 空白的后一次保存保留三项凭据，只改模型。
+        let mut kept = voice(VoiceKind::Asr, "tencent", "16k_zh", None);
+        kept.app_id = Some("  ");
+        kept.secret_id = Some("");
+        save_voice_in(root, &kept).unwrap();
+        let document = read(&root.join(VOICE_FILE));
+        assert_eq!(document["asr"]["app_id"], "1259220000");
+        assert_eq!(document["asr"]["secret_id"], "AKIDsyntheticSecretId");
+        assert_eq!(document["asr"]["token"], "syntheticSecretKey");
+        assert_eq!(document["asr"]["model"], "16k_zh");
     }
 
     #[test]
-    fn generic_voice_clear_never_removes_a_tencent_entry() {
+    fn voice_clear_removes_a_tencent_entry_and_keeps_the_others() {
         let temp = directory();
         let root = temp.path();
         let path = root.join(VOICE_FILE);
@@ -1807,44 +1873,32 @@ mod tests {
         write_private(
             &path,
             Some(&serde_json::json!({
-                "asr": main.clone(),
+                "asr": main,
                 "asr_profiles": {"openai": {"token": "sk-o"}}
             })),
         )
         .unwrap();
-        let before = read(&path);
-        // 默认识别槽里的腾讯条目：清除被拒绝，文件逐项不变。
-        assert_eq!(
-            clear_voice_in(root, VoiceKind::Asr, "tencent"),
-            Err(CredentialError::InvalidProvider)
-        );
-        assert_eq!(read(&path), before);
-
-        // 其他服务的清除照旧生效，腾讯条目仍在。
-        clear_voice_in(root, VoiceKind::Asr, "openai").unwrap();
+        clear_voice_in(root, VoiceKind::Asr, "tencent").unwrap();
         let document = read(&path);
-        assert_eq!(document["asr"], main);
+        assert_eq!(document["asr"]["provider"], "openai");
+        assert_eq!(document["asr"]["token"], "sk-o");
+        assert!(document.get("asr_profiles").is_none());
         assert!(!status_in(root).unwrap().voice_invalid);
 
-        // 分槽写法同样拒绝，且不被后续清除连带删掉。
+        // 分槽里的腾讯条目可以单独清掉，默认识别槽不动。
         let profile = tencent_voice_entry();
         write_private(
             &path,
             Some(&serde_json::json!({
                 "asr": {"provider": "openai", "token": "sk-o"},
-                "asr_profiles": {"tencent": profile.clone()}
+                "asr_profiles": {"tencent": profile}
             })),
         )
         .unwrap();
-        let before = read(&path);
-        assert_eq!(
-            clear_voice_in(root, VoiceKind::Asr, "tencent"),
-            Err(CredentialError::InvalidProvider)
-        );
-        assert_eq!(read(&path), before);
-        // 清掉默认识别槽里的 openai 后，腾讯条目照旧保留（按 place_voice_entries 的规则挪到默认槽）。
-        clear_voice_in(root, VoiceKind::Asr, "openai").unwrap();
-        assert_eq!(read(&path)["asr"], profile);
+        clear_voice_in(root, VoiceKind::Asr, "tencent").unwrap();
+        let document = read(&path);
+        assert_eq!(document["asr"]["provider"], "openai");
+        assert!(document.get("asr_profiles").is_none());
     }
 
     #[test]

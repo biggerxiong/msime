@@ -882,7 +882,7 @@ Doubao 的 `asr` 配置包含 `provider:"doubao"`、`endpoint`（WSS，如 Windo
 
 ### 腾讯云混元实时识别
 
-`asr.provider` 设为 `tencent` 时，语音服务选用共享 Rust 目录里的混元默认模型 `Hy-ASR-3.0-preview` 和官方接口 `wss://asr.cloud.tencent.com/asr/v2`，不需要先录完整段音频。出厂仍使用本地识别，腾讯云不会被隐式选中；当前共享 React 设置页也没有腾讯云三项凭据的输入项，Linux 用手工私有配置接入，不在 `packages/ui` 新增设置。
+`asr.provider` 设为 `tencent` 时，语音服务选用共享 Rust 目录里的混元默认模型 `Hy-ASR-3.0-preview` 和官方接口 `wss://asr.cloud.tencent.com/asr/v2`，不需要先录完整段音频。出厂仍使用本地识别，腾讯云不会被隐式选中。设置页「语音输入」把「识别服务」选成「腾讯云 · 混元」后，在「服务配置」里填写 AppID、SecretID 和 SecretKey，保存进下面这份 `voice-provider.json`；模型和「数字格式化」「保留句末句号」写在偏好里。仍可以手写这份文件。
 
 腾讯云需要 `AppID`、`SecretID` 和 `SecretKey` 三项凭据，`SecretKey` 放在语音服务私有配置的 `token` 字段。把 `$XDG_CONFIG_HOME/msime-client/voice-provider.json`（默认 `~/.config/msime-client/voice-provider.json`）设为仅当前用户所有、权限 `0600` 的普通文件，并把下面的条目合并进已有文件。文件含凭据，不要提交到 Git 或同步到公开的 dotfiles 仓库；用 Git 管理本机配置时把它放在不跟踪的私有文件里。样例只用占位值；**不要用它覆盖现有的 `polish`、其他 `asr_profiles` 等字段**，也不要为某一平台覆盖官方服务集：
 
@@ -913,11 +913,11 @@ Doubao 的 `asr` 配置包含 `provider:"doubao"`、`endpoint`（WSS，如 Windo
 }
 ```
 
-`endpoint` 可以省略；若填写，只接受 `wss://asr.cloud.tencent.com/asr/v2`（末尾 `/` 等价），其他主机、路径、端口、查询、用户信息或片段一律使这条腾讯配置无效，语音服务不会把签名或音频发往别处。`model` 也可以省略，回退到 `Hy-ASR-3.0-preview`；`app_id` 必须是 ASCII 数字，`secret_id` 只能含 ASCII 字母、数字、下划线和短横线，`token` 必须是可见 ASCII。凭据只从所有者专用文件读取，socket 上的 `options` 不能覆盖地址或凭据，也不会把词库热词带进腾讯握手。`doubao_enable_itn` 与 `doubao_enable_punc` 沿用现有开关：前者控制数字转换，后者控制是否过滤标点。腾讯条目写错时服务只在日志里写一行 `ignoring invalid Tencent ASR entry` 并忽略这一条，其他识别服务、润色和本地识别照常运行；改好文件后下一次录音重新读取，不需要重启。设置页会后台校验私有文件里的腾讯条目，但当前界面不展示它（没有腾讯凭据输入表单）；保存其他识别或润色服务时原样保留腾讯条目的三项凭据和私有字段，状态和错误只能从服务日志或私有文件确认。
+`endpoint` 可以省略；若填写，只接受 `wss://asr.cloud.tencent.com/asr/v2`（末尾 `/` 等价），其他主机、路径、端口、查询、用户信息或片段一律使这条腾讯配置无效，语音服务不会把签名或音频发往别处。`model` 也可以省略，回退到 `Hy-ASR-3.0-preview`；`app_id` 必须是 ASCII 数字，`secret_id` 只能含 ASCII 字母、数字、下划线和短横线，`token` 必须是可见 ASCII。凭据只从所有者专用文件读取，socket 上的 `options` 不能覆盖地址或凭据，也不会把词库热词带进腾讯握手。`doubao_enable_itn` 与 `doubao_enable_punc` 沿用现有开关：前者控制数字转换，后者控制是否过滤标点。腾讯条目写错时服务只在日志里写一行 `ignoring invalid Tencent ASR entry` 并忽略这一条，其他识别服务、润色和本地识别照常运行；改好文件后下一次录音重新读取，不需要重启。设置页在「识别服务」选中腾讯云后写入这三项，留空的字段保留文件里已有的值；保存其他识别或润色服务时原样保留腾讯条目的三项凭据和私有字段。
 
 然后在同一状态目录里改现有偏好快照。先退出设置窗口和正在使用它的输入法（或停用对应的 systemd 用户服务），备份 `preferences.json`，再只合并 `preferences.voice_input.asr_provider` 与 `preferences.voice_input.asr_model` 两个字段：把前者改为 `tencent`，清空或删除后者，让服务使用私有配置里的模型（未填时是默认模型），并把现有 `revision` 加一。实际文件顶层形如 `{"format_version":1,"revision":<现有值>,"preferences":{...}}`；不要用只含根 `voice_input` 的片段覆盖整份文件，也不要替换 `format_version`、`revision` 或其余 `preferences`。`preferences.json` 位于 `runtime-options.json` 的 `preferences_directory`（默认 `$XDG_CONFIG_HOME/msime-client`），与语音服务默认 `--config` 读取的 `voice-provider.json` 在同一状态目录。
 
-修改私有文件后不需要重启服务，下一次录音会重新读取；Linux 共享设置页没有腾讯语音的「测试」入口，若客户端直接通过语音服务 socket 发起凭据探测，私有文件里没有 `tencent` 条目时只返回失败，不会改写全局设置。若由 systemd 管理，仍按「用户服务启动」一节确认 `msime-linux-voice.socket` 已启用；从源码检出运行时，腾讯分支需要已安装的 `libmsime_host_api.so` 和 Python `websockets` 15（与豆包相同）。缺少 Host API 时腾讯请求返回 `{"ok":false,"error":"voice_dependency_missing","detail":"host_api"}`，缺少 WebSocket 客户端时 `detail` 为 `websockets`；IBus 与 Fcitx5 都给出固定安装提示，其他 provider 的 HTTP 识别和本地识别不受影响。凭据探测直接调用共享 Rust 的静音握手，不打开麦克风；录音会话仍通过同一个 WebSocket 客户端取签名地址。
+修改私有文件或在设置页保存后不需要重启服务，下一次录音会重新读取。设置页的「测试语音识别配置」经语音服务探测当前选中的腾讯条目；私有文件里没有 `tencent` 条目时只返回失败，不会改写全局设置。若由 systemd 管理，仍按「用户服务启动」一节确认 `msime-linux-voice.socket` 已启用；从源码检出运行时，腾讯分支需要已安装的 `libmsime_host_api.so` 和 Python `websockets` 15（与豆包相同）。缺少 Host API 时腾讯请求返回 `{"ok":false,"error":"voice_dependency_missing","detail":"host_api"}`，缺少 WebSocket 客户端时 `detail` 为 `websockets`；IBus 与 Fcitx5 都给出固定安装提示，其他 provider 的 HTTP 识别和本地识别不受影响。凭据探测直接调用共享 Rust 的静音握手，不打开麦克风；录音会话仍通过同一个 WebSocket 客户端取签名地址。
 
 录音开始后，服务先等服务器返回第一条有效的 `code:0` 业务握手，之后才发送裸 16 kHz、16-bit、单声道 PCM。业务握手最多等 5 秒；握手后录音期间长时间没有识别回包是正常停顿，不会按 30 秒无结果结束会话。音频按每 6400 字节（200 ms）约 1:1 的实时节奏发送，握手期间积压的音频和结束时的最后一包都不会一次性突发；结束时先发送剩余偶数字节，再发送 UTF-8 文本帧 `{"type":"end"}`。识别连接启用默认 TLS 证书校验、禁用 WebSocket 扩展压缩并拒绝重定向，不发送认证请求头，也不把腾讯热点词带进握手。服务持续接收文本帧，经共享分句解析返回整句 partial 预览；只有主动发送 end 后收到有效 `final` 才把结果交给现有 final/润色/上屏路径。发送 end 已成功且收到 final 后，关闭 WebSocket 的收尾失败不影响这次完整结果；握手失败、发送 end 失败、等待最终结果超时、断开、服务端错误、提前 final 或取消都不会把 partial 当最终结果。IBus 和 Fcitx5 在本次录音的 provider 快照为腾讯时也不会退回落成中间结果，空最终同样不提交。发送 end 后最多等 30 秒最终结果；单次录音最多 300 秒，`--max-recording-seconds` 更低时沿用更低的值。取消会立即中断 Socket 并唤醒发送节奏，但已经发出的音频不能撤回。正在录音时即向腾讯云发送音频，短录音也可能已有数据发出。
 
@@ -961,7 +961,7 @@ IBus 在可输入的焦点会话中监听历史文件所在目录，外部工具
 
 `ai-provider.json` 和 `tencent-provider.json` 不必手写：设置页「AI 辅助」和「输入 → 在线翻译服务」里的凭据输入框会由 Tauri 宿主直接写入这两个文件（目录 0700、文件 0600、先写临时文件再 rename），AI 凭据按服务商存到 `profiles` 下并绑定当时的接口地址和模型。凭据只从设置页流向宿主进程，设置页只能读到哪些服务商已有凭据及其绑定的接口和模型。已存在但不合规的文件（权限过宽、符号链接、JSON 无效）不会被覆盖，设置页会提示修复或删除。
 
-`voice-provider.json` 同样可以在设置页「语音输入」里写入：识别和润色各有一组凭据输入框，按上方选中的服务商、模型、接口地址（豆包还有资源 ID、鉴权方式和旧式鉴权的 App Key）写进 provider 要求的 `asr`/`polish` 与 `asr_profiles`/`polish_profiles` 布局。语音 provider 没有该文件也能启动，本地识别（`local`）不读取任何凭据，所以识别与润色凭据都可以单独保存：只用本地模型并开启润色时文件里只有 `polish`，手写的 `{"provider": "local"}` 识别条目也会原样保留。每次保存凭据后宿主执行 `systemctl --user enable --now msime-linux-voice.socket`（并先 `reset-failed` 之前失败的服务），在设置页下载本地模型后同样执行一次，因此选择「本地模型（离线）」并选用已下载的模型即可使用，不需要任何云端凭据。清除凭据只改文件，清除最后一个凭据时删除文件，但不停用 socket，本地识别仍然可用。用户服务管理器不可达时文件照常保存，设置页给出需要手动执行的命令。豆包识别凭据上方与 Windows 一样提供「流式接口」选择：整句流式（`bigmodel_nostream`）或双向流式（`bigmodel_async`），选中后写入凭据的接口地址；地址留空时 provider 默认使用双向流式。
+`voice-provider.json` 同样可以在设置页「语音输入」里写入：识别和润色各有一组凭据输入框，按上方选中的服务商、模型、接口地址（豆包还有资源 ID、鉴权方式和旧式鉴权的 App Key；腾讯云写 AppID、SecretID 和 SecretKey，不写自定义地址）写进 provider 要求的 `asr`/`polish` 与 `asr_profiles`/`polish_profiles` 布局。语音 provider 没有该文件也能启动，本地识别（`local`）不读取任何凭据，所以识别与润色凭据都可以单独保存：只用本地模型并开启润色时文件里只有 `polish`，手写的 `{"provider": "local"}` 识别条目也会原样保留。每次保存凭据后宿主执行 `systemctl --user enable --now msime-linux-voice.socket`（并先 `reset-failed` 之前失败的服务），在设置页下载本地模型后同样执行一次，因此选择「本地模型（离线）」并选用已下载的模型即可使用，不需要任何云端凭据。清除凭据只改文件，清除最后一个凭据时删除文件，但不停用 socket，本地识别仍然可用。用户服务管理器不可达时文件照常保存，设置页给出需要手动执行的命令。豆包识别凭据上方与 Windows 一样提供「流式接口」选择：整句流式（`bigmodel_nostream`）或双向流式（`bigmodel_async`），选中后写入凭据的接口地址；地址留空时 provider 默认使用双向流式。
 
 随包在线服务启动器通过 `--config-directory` 固定配置目录，即使启动时尚无 `ai-provider.json` 或 `tencent-provider.json`，后续创建或修复文件也会在下次请求生效，无需重启服务。目录模式下缺失、损坏或权限不合规的配置只会停用相应功能；每次请求仍执行 owner-only 文件校验。手动传入 `--ai-config` 或 `--tencent-config` 时保留原有启动校验，并优先于配置目录中的默认文件。
 
