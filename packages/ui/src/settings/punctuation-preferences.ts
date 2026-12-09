@@ -7,6 +7,8 @@ export type PunctuationPreferences = {
   smart_punctuation_space_convert?: boolean;
   smart_punctuation_direct_digit?: boolean;
   smart_punctuation_direct_letter?: boolean;
+  /** 数字后的句号用英文。缺省关，不影响逗号和冒号。 */
+  smart_punctuation_digit_period?: boolean;
   paired_punctuation?: boolean;
   punctuation_lock?: "follow" | "chinese" | "english";
   caps_lock_ascii_punctuation?: boolean;
@@ -50,6 +52,7 @@ export function punctuationControlState(
     smart_punctuation_space_convert: preferences.smart_punctuation_space_convert ?? false,
     smart_punctuation_direct_digit: preferences.smart_punctuation_direct_digit ?? true,
     smart_punctuation_direct_letter: preferences.smart_punctuation_direct_letter ?? true,
+    smart_punctuation_digit_period: preferences.smart_punctuation_digit_period ?? false,
     paired_punctuation: preferences.paired_punctuation ?? true,
     punctuation_lock: preferences.punctuation_lock ?? "follow",
     caps_lock_ascii_punctuation: preferences.caps_lock_ascii_punctuation ?? false,
@@ -90,7 +93,7 @@ export function punctuationModePatch(
   }
 }
 
-/** 用户切换「智能标点」时写入的补丁。数字后直出和字母后直出是智能标点真正起作用的两半（`client-core` 的 `punctuation::route` 要其中之一为真才走 ASCII），所以总开关被用户切换时两半跟着写成同一个值；打开页面、切换别的开关都不碰它们，单独在「更多选项」里调过的值只有用户再切总开关时才会被覆盖。 */
+/** 用户切换「智能标点」时写入的补丁。数字后直出和字母后直出跟着总开关写成同一个值；「数字后的句号用英文」不在这个补丁里，总开关来回切不改它。打开页面、切换别的开关都不碰两半，单独在「更多选项」里调过的值只有用户再切总开关时才会被覆盖。 */
 export function smartPunctuationPatch(
   enabled: boolean,
 ): Pick<

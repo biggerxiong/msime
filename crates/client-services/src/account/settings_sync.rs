@@ -754,6 +754,12 @@ pub(super) fn insert_input_settings(
         "input.smart_punctuation",
         preferences.smart_punctuation,
     );
+    // 只作用于数字后的句号，不跟着总开关改写。服务端字段表还没有这个键时，上传前的过滤会去掉它。
+    insert_bool(
+        settings,
+        "input.smart_punctuation_digit_period",
+        preferences.smart_punctuation_digit_period,
+    );
     insert_bool(
         settings,
         "input.paired_punctuation",
@@ -1529,6 +1535,10 @@ fn apply_input_settings(applier: &mut Applier<'_>) -> Result<(), AccountError> {
         }
         preferences.smart_punctuation = value
     })?;
+    applier.set_bool(
+        "input.smart_punctuation_digit_period",
+        |preferences, value| preferences.smart_punctuation_digit_period = value,
+    )?;
     applier.set_bool("input.paired_punctuation", |preferences, value| {
         preferences.paired_punctuation = value
     })?;

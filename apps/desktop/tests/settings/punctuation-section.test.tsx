@@ -36,6 +36,7 @@ test("punctuation controls use existing defaults and send focused preference pat
     [/^重复标点转中文/, true],
     [/^中文标点后按空格转换/, false],
     [/^数字后直出/, true],
+    [/^数字后的句号用英文/, false],
     [/^字母后直出/, true],
   ] as const) {
     const row = screen.getByRole("switch", { name }) as HTMLInputElement;
@@ -63,7 +64,13 @@ test("smart punctuation refinements grey out while the master switch is off", ()
     />,
   );
   // 智能标点关着时，它的四个细分开关变灰，值不动。
-  for (const name of [/^重复标点转中文/, /^中文标点后按空格转换/, /^数字后直出/, /^字母后直出/]) {
+  for (const name of [
+    /^重复标点转中文/,
+    /^中文标点后按空格转换/,
+    /^数字后直出/,
+    /^数字后的句号用英文/,
+    /^字母后直出/,
+  ]) {
     const row = screen.getByRole("switch", { name }) as HTMLInputElement;
     expect(row.disabled).toBe(true);
     expect(row.closest("details")?.textContent).toContain("更多选项");
@@ -127,6 +134,20 @@ test("smart punctuation says it does nothing while both direct halves are off, w
   expect(screen.getByText(/这一条暂不生效/)).toBeTruthy();
   expect(onChange).not.toHaveBeenCalled();
   rerender(section(true));
+  expect(screen.queryByText(/这一条暂不生效/)).toBeNull();
+  rerender(
+    <PunctuationSection
+      preferences={{
+        chinese_punctuation: true,
+        smart_punctuation: true,
+        smart_punctuation_direct_digit: false,
+        smart_punctuation_direct_letter: false,
+        smart_punctuation_digit_period: true,
+      }}
+      showCharacterWidth={false}
+      onChange={onChange}
+    />,
+  );
   expect(screen.queryByText(/这一条暂不生效/)).toBeNull();
 });
 

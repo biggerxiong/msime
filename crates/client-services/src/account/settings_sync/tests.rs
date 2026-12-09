@@ -199,6 +199,7 @@ fn settings_sync_export_is_exactly_the_shared_android_keys() {
             "input.schema",
             "input.shuangpin_schema",
             "input.smart_punctuation",
+            "input.smart_punctuation_digit_period",
             "input.traditional_variant",
             "input.wubi_auto_commit_unique",
             "input.wubi_code_hint",
@@ -1395,6 +1396,34 @@ fn settings_sync_smart_punctuation_change_writes_both_halves() {
         assert_eq!(applied.preferences.smart_punctuation_direct_letter, enabled);
         assert!(applied.skipped.is_empty());
     }
+}
+
+/// 数字后的句号单独同步。别的设备只改了智能标点总开关时，两半跟着变，这个开关留在本机。
+#[test]
+fn digit_period_syncs_without_following_the_smart_punctuation_switch() {
+    let local = Preferences {
+        smart_punctuation_digit_period: true,
+        ..Preferences::default()
+    };
+    let applied = apply_desktop_settings(
+        &Preferences::default(),
+        &document(export_desktop_settings(&local)),
+        &full_schema(),
+    )
+    .unwrap();
+    assert!(applied.preferences.smart_punctuation_digit_period);
+    assert!(applied.preferences.smart_punctuation_direct_digit);
+
+    let mut only_parent = BTreeMap::new();
+    only_parent.insert(
+        "input.smart_punctuation".into(),
+        AccountPreferenceValue::Boolean(false),
+    );
+    let applied = apply_desktop_settings(&local, &document(only_parent), &full_schema()).unwrap();
+    assert!(!applied.preferences.smart_punctuation);
+    assert!(!applied.preferences.smart_punctuation_direct_digit);
+    assert!(!applied.preferences.smart_punctuation_direct_letter);
+    assert!(applied.preferences.smart_punctuation_digit_period);
 }
 
 /// 智能标点默认开的一次性迁移和设置同步：迁移后的本机上传的是迁移后的值（macOS、Windows 上旧文档里的 `false` 已经读成开）；用户手动应用一份迁移前上传的云端快照时，快照里的「关」照常生效，迁移标记留在本机，之后再读不会把它改回开。

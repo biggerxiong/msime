@@ -136,12 +136,13 @@ constexpr std::array<NavigationCheck, 6> navigation_checks{{
     {navigation_arrows, "arrows", L"上 / 下（移动候选项）"},
     {navigation_left_right, "left_right", L"左 / 右（移动候选项）"},
 }};
-constexpr std::array<NavigationCheck, 6> punctuation_checks{{
+constexpr std::array<NavigationCheck, 7> punctuation_checks{{
     {paired_punctuation, "paired_punctuation", L"成对标点自动补全"},
     {smart_punctuation, "smart_punctuation", L"智能标点"},
     {smart_repeat, "smart_punctuation_repeat", L"重复标点转中文"},
     {smart_space_convert, "smart_punctuation_space_convert", L"中文标点后按空格转换"},
     {smart_direct_digit, "smart_punctuation_direct_digit", L"数字后直出"},
+    {smart_digit_period, "smart_punctuation_digit_period", L"数字后的句号用英文"},
     {smart_direct_letter, "smart_punctuation_direct_letter", L"字母后直出"},
 }};
 constexpr std::array<const char*, 3> quote_values{{"curly", "corner", "corner_when_traditional"}};
@@ -1635,12 +1636,13 @@ struct SettingsWindow::State {
         bracket_style, 460, 160);
     for (const auto* title : {L"实心 【 】", L"空心 〖 〗"})
       SendMessageW(brackets, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title));
-    constexpr std::array<const wchar_t*, 6> descriptions{{
+    constexpr std::array<const wchar_t*, 7> descriptions{{
         L"输入左侧符号时自动补全右侧符号，并将光标置于中间。",
         L"",
         L"智能标点输出英文标点后，2 秒内再次输入同一标点时替换为中文标点。",
         L"刚输入中文标点后按空格，转换为对应英文标点。",
         L"数字后输入逗号、句点或冒号时保留 ASCII 标点。",
+        L"数字后输入句号时使用英文句号。逗号、冒号和其他符号不变。",
         L"字母后输入逗号、句点或冒号时保留 ASCII 标点。",
     }};
     int top = 514;
@@ -2079,8 +2081,14 @@ struct SettingsWindow::State {
     if (preferences.contains("escape_keeps_selected_word") && !preferences.at("escape_keeps_selected_word").is_boolean()) return false;
     for (const auto* name : {"traditional_chinese_output", "chinese_punctuation"})
       if (!preferences.contains(name) || !preferences.at(name).is_boolean()) return false;
-    for (const auto& field : punctuation_checks)
+    for (const auto& field : punctuation_checks) {
+      // 默认关，关着时不写进文档。
+      if (std::string_view(field.field) == "smart_punctuation_digit_period") {
+        if (preferences.contains(field.field) && !preferences.at(field.field).is_boolean()) return false;
+        continue;
+      }
       if (!preferences.contains(field.field) || !preferences.at(field.field).is_boolean()) return false;
+    }
     if (preferences.contains("chinese_english_spacing") && !preferences.at("chinese_english_spacing").is_boolean())
       return false;
     for (const auto* name : {"character_width", "punctuation_lock", "scheme"})
@@ -2159,12 +2167,17 @@ struct SettingsWindow::State {
     };
     select(quote_style, quote_values, preferences.value("quote_style", std::string("curly")));
     select(bracket_style, bracket_values, preferences.value("bracket_style", std::string("solid")));
-    for (const auto& field : punctuation_checks)
+    for (const auto& field : punctuation_checks) {
+      const bool checked = std::string_view(field.field) == "smart_punctuation_digit_period"
+          ? preferences.value(field.field, false)
+          : preferences.at(field.field).get<bool>();
       SendMessageW(GetDlgItem(body, field.id), BM_SETCHECK,
-          preferences.at(field.field).get<bool>() ? BST_CHECKED : BST_UNCHECKED, 0);
+          checked ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
     const bool inert = ps::smart_punctuation_inert(preferences.at("smart_punctuation").get<bool>(),
         preferences.at("smart_punctuation_direct_digit").get<bool>(),
-        preferences.at("smart_punctuation_direct_letter").get<bool>());
+        preferences.at("smart_punctuation_direct_letter").get<bool>(),
+        preferences.value("smart_punctuation_digit_period", false));
     SetWindowTextW(GetDlgItem(body, smart_description), inert ?
         ps::smart_punctuation_inert_description.data() : ps::smart_punctuation_description.data());
   }

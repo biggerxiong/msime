@@ -191,6 +191,8 @@ inline std::atomic_bool SmartPunctuationRepeatToChineseEnabled{false};
 inline std::atomic_bool SmartPunctuationSpaceConvertEnabled{false};
 inline std::atomic_bool SmartPunctuationDirectDigitEnabled{false};
 inline std::atomic_bool SmartPunctuationDirectLetterEnabled{false};
+// 只把数字后的句号留成 ASCII。Server 送来设置之前保持关，避免还没读到偏好就改写句号。
+inline std::atomic_bool SmartPunctuationDigitPeriodEnabled{false};
 // Default on until the Server sends the persisted setting.
 inline std::atomic_bool PairedPunctuationEnabled{true};
 inline std::atomic_bool MicrosoftShuangpinEnabled{false};

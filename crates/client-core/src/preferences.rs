@@ -2415,6 +2415,10 @@ pub struct Preferences {
     /// unaffected, since this answers only for one that does not.
     #[serde(default = "smart_punctuation_default")]
     pub smart_punctuation_direct_letter: bool,
+    /// 数字后的句号用英文。默认关：句号今天已经由「数字后直出」覆盖，缺这个键的旧文档按关读，不改逗号和冒号。总开关切换不写这个键。
+    #[cfg_attr(feature = "preferences-schema", schemars(!skip_serializing_if))]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub smart_punctuation_digit_period: bool,
     /// 内部标记，不是设置：这份文档已经按「智能标点默认开」定过一次。macOS 和 Windows 以前默认关，旧文档把那个 `false` 明明白白存了下来，分不出「从没动过」和「自己关掉」，所以读到没有这个标记的文档时，在这两个平台上把智能标点、重复标点转中文和两种直出一次性打开，再标上它（`Preferences::settle_smart_punctuation_default`）；之后用户关掉就一直关着。新文档从一开始就带着它（`Default` 为真），缺键时按假读，也就是「这是旧文档」。保存时只会从假变真（`PreferencesStore::save`），恢复默认设置和导入设置文件都不会把它清掉。不在任何设置页上显示。
     #[cfg_attr(feature = "preferences-schema", schemars(!skip_serializing_if))]
     #[serde(default, skip_serializing_if = "is_false")]
@@ -5116,6 +5120,7 @@ impl Default for Preferences {
             smart_punctuation_space_convert: false,
             smart_punctuation_direct_digit: smart_punctuation_default(),
             smart_punctuation_direct_letter: smart_punctuation_default(),
+            smart_punctuation_digit_period: false,
             smart_punctuation_migrated: true,
             paired_punctuation: true,
             punctuation_lock: PunctuationLock::Follow,

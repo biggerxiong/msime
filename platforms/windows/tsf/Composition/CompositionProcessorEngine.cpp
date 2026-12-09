@@ -854,8 +854,10 @@ std::wstring CCompositionProcessorEngine::ResolvePunctuation(WCHAR wch, WCHAR pr
                         (precedingChar >= L'a' && precedingChar <= L'z');
     const bool directDigit = Global::SmartPunctuationDirectDigitEnabled.load(std::memory_order_relaxed);
     const bool directLetter = Global::SmartPunctuationDirectLetterEnabled.load(std::memory_order_relaxed);
+    const bool digitPeriod = wch == L'.' &&
+        Global::SmartPunctuationDigitPeriodEnabled.load(std::memory_order_relaxed);
     if (Global::SmartPunctuationEnabled.load(std::memory_order_relaxed) && IsSmartAsciiPunctuationKey(wch) &&
-        ((digit && directDigit) || (letter && directLetter)))
+        ((digit && (directDigit || digitPeriod)) || (letter && directLetter)))
     {
         return std::wstring(1, wch);
     }

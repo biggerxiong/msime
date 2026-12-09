@@ -62,16 +62,16 @@ inline std::optional<ModePatch> mode_patch(std::wstring_view mode) {
   return std::nullopt;
 }
 
-// 用户切换「智能标点」时一起写成同一个值的三个键。数字后直出和字母后直出是智能标点真正起作用的两半（TIP 的 ResolvePunctuation 要总开关开着、且所在一侧的直出也开着才输出 ASCII），三者默认都是开；用户单独关过两半之后，只写总开关时再打开也不起作用。打开页面、切换别的开关都不碰两半。
+// 用户切换「智能标点」时一起写成同一个值的三个键。数字后直出和字母后直出跟着总开关；「数字后的句号用英文」不在这里，总开关来回切不改它。两半默认都是开；用户单独关过两半之后，只写总开关时再打开也不起作用。打开页面、切换别的开关都不碰两半。
 inline constexpr std::array<std::wstring_view, 3> smart_punctuation_keys{
     L"smart_punctuation", L"smart_punctuation_direct_digit", L"smart_punctuation_direct_letter"};
 
 inline constexpr std::wstring_view smart_punctuation_description =
     L"中文标点模式下，字母或数字后的 , . : 自动使用英文标点";
 
-// 以前只写总开关的版本留下了「总开关开、两半都关」的文档，这时说明里的承诺并不成立；只按已存的值多显示一句，不改写存储。
-inline bool smart_punctuation_inert(bool smart, bool direct_digit, bool direct_letter) {
-  return smart && !direct_digit && !direct_letter;
+// 以前只写总开关的版本留下了「总开关开、两半都关」的文档，这时说明里的承诺并不成立；只按已存的值多显示一句，不改写存储。「数字后的句号用英文」开着时句号仍会变，这句就不显示。
+inline bool smart_punctuation_inert(bool smart, bool direct_digit, bool direct_letter, bool digit_period = false) {
+  return smart && !direct_digit && !direct_letter && !digit_period;
 }
 
 inline constexpr std::wstring_view smart_punctuation_inert_description =

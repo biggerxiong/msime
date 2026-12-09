@@ -168,6 +168,8 @@ pub struct PunctuationContext {
     /// 数字后、字母后的 `,` `.` `:` 保留 ASCII。拆成两个开关，是因为版本号和英文句子要的答案可能不同；两者都跟着智能标点默认开，用户可以单独关掉一半，宿主不能无视它们。
     pub direct_digit: bool,
     pub direct_letter: bool,
+    /// 只把数字后的句号留成 ASCII。默认关，不影响逗号和冒号；`direct_digit` 开着时句号本来就是 ASCII，这一项不改变它。
+    pub digit_period: bool,
     pub lock: PunctuationLock,
     /// 大写锁定打开、且用户打开了 `caps_lock_ascii_punctuation`。为真时没有组字的标点和英文模式一样走 ASCII，`lock` 为 `Chinese` 时仍归 Engine。
     pub caps_lock_ascii: bool,
@@ -187,8 +189,11 @@ pub fn route(context: PunctuationContext) -> PunctuationRoute {
         return PunctuationRoute::Ascii;
     }
     let direct = context.preceding.is_some_and(|value| {
-        (value.is_ascii_digit() && context.direct_digit)
-            || (value.is_ascii_alphabetic() && context.direct_letter)
+        let digit = value.is_ascii_digit();
+        let letter = value.is_ascii_alphabetic();
+        (digit && context.direct_digit)
+            || (letter && context.direct_letter)
+            || (digit && context.character == b'.' && context.digit_period)
     });
     if context.chinese_punctuation
         && context.smart_punctuation
@@ -413,6 +418,7 @@ mod tests {
             smart_punctuation: true,
             direct_digit: true,
             direct_letter: true,
+            digit_period: false,
             lock: PunctuationLock::Follow,
             caps_lock_ascii: false,
         }
@@ -475,6 +481,7 @@ mod tests {
             value.smart_punctuation = defaults.smart_punctuation;
             value.direct_digit = defaults.smart_punctuation_direct_digit;
             value.direct_letter = defaults.smart_punctuation_direct_letter;
+            value.digit_period = defaults.smart_punctuation_digit_period;
             value.lock = defaults.punctuation_lock;
             value.caps_lock_ascii = false;
             value
@@ -565,6 +572,37 @@ mod tests {
             value.direct_letter = false;
             assert_eq!(route(value), PunctuationRoute::Engine);
         }
+    }
+
+    #[test]
+    fn digit_period_switch_keeps_only_the_period_after_a_digit() {
+        let mut period = context(b'.', Some('7'));
+        period.direct_digit = false;
+        period.direct_letter = false;
+        period.digit_period = true;
+        assert_eq!(route(period), PunctuationRoute::Ascii);
+        for character in [b',', b':'] {
+            let mut value = context(character, Some('7'));
+            value.direct_digit = false;
+            value.digit_period = true;
+            assert_eq!(
+                route(value),
+                PunctuationRoute::Engine,
+                "{}",
+                character as char
+            );
+        }
+        let mut letter = context(b'.', Some('a'));
+        letter.direct_digit = false;
+        letter.direct_letter = false;
+        letter.digit_period = true;
+        assert_eq!(route(letter), PunctuationRoute::Engine);
+        let mut parent_off = period;
+        parent_off.smart_punctuation = false;
+        assert_eq!(route(parent_off), PunctuationRoute::Engine);
+        let mut composing = period;
+        composing.has_composition = true;
+        assert_eq!(route(composing), PunctuationRoute::Engine);
     }
 
     #[test]

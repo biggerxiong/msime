@@ -11,6 +11,7 @@ export type PunctuationSwitch =
   | "smart_punctuation_space_convert"
   | "smart_punctuation_direct_digit"
   | "smart_punctuation_direct_letter"
+  | "smart_punctuation_digit_period"
   | "paired_punctuation"
   | "caps_lock_ascii_punctuation"
   | "enumeration_comma_backslash"
@@ -37,6 +38,11 @@ export const smartPunctuationRefinements: readonly PunctuationSwitchCopy[] = [
     "刚输入中文标点后按空格，转换为对应英文标点",
   ],
   ["smart_punctuation_direct_digit", "数字后直出", "数字后输入逗号、句点或冒号时保留 ASCII 标点"],
+  [
+    "smart_punctuation_digit_period",
+    "数字后的句号用英文",
+    "数字后输入句号时使用英文句号。逗号、冒号和其他符号不变",
+  ],
   ["smart_punctuation_direct_letter", "字母后直出", "字母后输入逗号、句点或冒号时保留 ASCII 标点"],
 ];
 

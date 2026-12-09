@@ -15746,7 +15746,8 @@ private:
         punctuation_more_open_ || focus_row_ == L"方头括号样式" || focus_row_ == L"保留英文的标点" ||
             focus_row_ == L"智能标点" ||
             focus_row_ == L"重复标点转中文" || focus_row_ == L"中文标点后按空格转换" ||
-            focus_row_ == L"数字后直出" || focus_row_ == L"字母后直出",
+            focus_row_ == L"数字后直出" || focus_row_ == L"数字后的句号用英文" ||
+            focus_row_ == L"字母后直出",
         [this](bool expanded) { punctuation_more_open_ = expanded; });
     select_row(rows, 0xE8C1, L"方头括号样式", L"中文标点下 [ ] 键输出的括号",
                L"bracket_style", {{L"solid", L"实心 【 】"}, {L"hollow", L"空心 〖 〗"}}, L"solid");
@@ -15776,7 +15777,8 @@ private:
     const bool smart = document_.Boolean(L"smart_punctuation", true);
     const bool inert =
         ps::smart_punctuation_inert(smart, document_.Boolean(L"smart_punctuation_direct_digit", true),
-                                    document_.Boolean(L"smart_punctuation_direct_letter", true));
+                                    document_.Boolean(L"smart_punctuation_direct_letter", true),
+                                    document_.Boolean(L"smart_punctuation_digit_period", false));
     add_row(rows, 0xE945, L"智能标点",
             std::wstring(inert ? ps::smart_punctuation_inert_description
                                : ps::smart_punctuation_description),
@@ -15795,6 +15797,9 @@ private:
     bool_row(rows, 0xE8EE, L"数字后直出",
              L"数字后输入逗号、句点或冒号时保留 ASCII 标点",
              L"smart_punctuation_direct_digit", true, true, smart);
+    bool_row(rows, 0xE8EE, L"数字后的句号用英文",
+             L"数字后输入句号时使用英文句号。逗号、冒号和其他符号不变",
+             L"smart_punctuation_digit_period", false, true, smart);
     bool_row(rows, 0xE8EE, L"字母后直出",
              L"字母后输入逗号、句点或冒号时保留 ASCII 标点",
              L"smart_punctuation_direct_letter", true, true, smart);

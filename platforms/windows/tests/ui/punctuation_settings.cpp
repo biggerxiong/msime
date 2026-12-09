@@ -71,6 +71,7 @@ int main() {
 
   // 总开关开、两半都关时说明里多一句；其余情况照常。
   check(smart_punctuation_inert(true, false, false), "master on, both halves off is inert");
+  check(!smart_punctuation_inert(true, false, false, true), "the period switch still changes a period");
   check(!smart_punctuation_inert(true, true, false), "the digit half is enough");
   check(!smart_punctuation_inert(true, false, true), "the letter half is enough");
   check(!smart_punctuation_inert(false, false, false), "master off says nothing extra");

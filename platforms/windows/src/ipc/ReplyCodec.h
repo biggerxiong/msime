@@ -83,6 +83,8 @@ struct TsfLocalConfig {
   // Fine-grained direct ASCII punctuation policy, carried by the punctuation-lock frame.
   bool smart_punctuation_direct_digit = false;
   bool smart_punctuation_direct_letter = false;
+  // 数字后的句号用英文。默认关，缺键时也是关。
+  bool smart_punctuation_digit_period = false;
   bool paired_punctuation = true;
   bool microsoft_shuangpin = false;
   // The configured scheme's family, sent as the InputModeChanged code (common/InputSchemeTraits.h).

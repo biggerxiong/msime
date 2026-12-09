@@ -788,6 +788,8 @@ msime::windows::TsfLocalConfig tsf_local_config(
       preferences.value("smart_punctuation_direct_digit", true);
   config.smart_punctuation_direct_letter =
       preferences.value("smart_punctuation_direct_letter", true);
+  config.smart_punctuation_digit_period =
+      preferences.value("smart_punctuation_digit_period", false);
   config.paired_punctuation = preferences.value("paired_punctuation", true);
   // 不只看方案名：自定义方案把韵母或零声母编码放在 `;` 上时，TIP 同样要把 `;` 当输入键。
   config.microsoft_shuangpin =

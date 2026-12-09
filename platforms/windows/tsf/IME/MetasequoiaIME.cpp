@@ -2148,7 +2148,8 @@ void CMetasequoiaIME::IpcWorkerThread(CMetasequoiaIME *pIME)
              buf.msg_type == Global::DataToTsfWorkerThreadMsgType::SecondThirdCandidateChanged ||
              buf.msg_type == Global::DataToTsfWorkerThreadMsgType::CapsLockChanged ||
              buf.msg_type == Global::DataToTsfWorkerThreadMsgType::TsfDiagnosticLogChanged ||
-             buf.msg_type == Global::DataToTsfWorkerThreadMsgType::DedicatedEnglishChanged))
+             buf.msg_type == Global::DataToTsfWorkerThreadMsgType::DedicatedEnglishChanged ||
+             buf.msg_type == Global::DataToTsfWorkerThreadMsgType::SmartPunctuationDigitPeriodChanged))
         {
             bool hasTerminator = false;
             for (const wchar_t ch : buf.data)
@@ -2260,6 +2261,7 @@ void CMetasequoiaIME::IpcWorkerThread(CMetasequoiaIME *pIME)
                 buf.msg_type == Global::DataToTsfWorkerThreadMsgType::PunctuationLockChanged ||
                 buf.msg_type == Global::DataToTsfWorkerThreadMsgType::PunctuationMarksChanged ||
                 buf.msg_type == Global::DataToTsfWorkerThreadMsgType::PreserveEnglishPunctuationChanged ||
+                buf.msg_type == Global::DataToTsfWorkerThreadMsgType::SmartPunctuationDigitPeriodChanged ||
                 buf.msg_type == Global::DataToTsfWorkerThreadMsgType::WubiCandidateSelectionChanged ||
                 buf.msg_type == Global::DataToTsfWorkerThreadMsgType::PipeReady ||
                 buf.msg_type == Global::DataToTsfWorkerThreadMsgType::FocusSessionReady ||
@@ -2450,6 +2452,10 @@ void CMetasequoiaIME::IpcWorkerThread(CMetasequoiaIME *pIME)
             {
                 PostMessage(ownerWindow, WM_ApplyPunctuationLock, 0, 0);
             }
+        }
+        else if (buf.msg_type == Global::DataToTsfWorkerThreadMsgType::SmartPunctuationDigitPeriodChanged)
+        {
+            Global::SmartPunctuationDigitPeriodEnabled.store(buf.data[0] == L'1', std::memory_order_relaxed);
         }
         else if (buf.msg_type == FanyImeWorkerReplyType::UiLessCandidatesChanged)
         {

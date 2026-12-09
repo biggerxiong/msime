@@ -109,6 +109,7 @@ pub(super) const SHARED_FIELDS: &[&str] = &[
     "smart_punctuation_space_convert",
     "smart_punctuation_direct_digit",
     "smart_punctuation_direct_letter",
+    "smart_punctuation_digit_period",
     "smart_punctuation_migrated",
     "paired_punctuation",
     "punctuation_lock",
