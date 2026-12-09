@@ -57,6 +57,7 @@ constexpr int MetasequoiaIMEGuidCompartmentDoubleSingleByte = 0;
 std::atomic<bool> SmartPunctuationEnabled{true};
 std::atomic<bool> SmartPunctuationDirectDigitEnabled{true};
 std::atomic<bool> SmartPunctuationDirectLetterEnabled{true};
+std::atomic<bool> SmartPunctuationDigitPeriodEnabled{false};
 std::atomic<bool> PairedPunctuationEnabled{false};
 std::wstring current_process_name = L"qq.exe";
 const std::unordered_set<WCHAR> CommitWithHighlightedCandPunc = {L',', L'.', L';'};

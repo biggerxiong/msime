@@ -328,6 +328,10 @@ std::vector<std::vector<uint8_t>> tsf_config_frames(const TsfLocalConfig &config
   // 追加在最后；旧 TIP 丢掉这个帧，这些键照旧出中文标点。
   frames.push_back(worker_text_frame(FanyImeWorkerReplyType::PreserveEnglishPunctuationChanged,
                                      preserved_english_payload(config.preserve_english)));
+  // 追加在最后。旧 TIP 丢掉这个帧，数字后的句号仍只跟「数字后直出」。
+  frames.push_back(worker_flag_frame(
+      FanyImeWorkerReplyType::SmartPunctuationDigitPeriodChanged,
+      config.smart_punctuation_digit_period));
   return frames;
 }
 

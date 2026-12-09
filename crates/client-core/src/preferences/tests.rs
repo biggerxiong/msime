@@ -7618,6 +7618,7 @@ fn smart_punctuation_defaults_on_everywhere() {
     assert!(defaults.smart_punctuation_repeat);
     assert!(defaults.smart_punctuation_direct_digit);
     assert!(defaults.smart_punctuation_direct_letter);
+    assert!(!defaults.smart_punctuation_digit_period);
     assert!(!defaults.smart_punctuation_space_convert);
     // 新文档从一开始就带着迁移标记，所以之后关掉的值不会被当成旧默认改回去。
     assert!(defaults.smart_punctuation_migrated);
@@ -7632,6 +7633,8 @@ fn smart_punctuation_defaults_on_everywhere() {
     let loaded = store.load().unwrap().preferences;
     assert!(loaded.smart_punctuation);
     assert!(loaded.smart_punctuation_repeat);
+    // 数字后的句号默认关，缺这个键的文档也按关读入。
+    assert!(!loaded.smart_punctuation_digit_period);
 
     // A document that states the opposite keeps stating it.
     let mut stored = serde_json::to_value(PreferencesSnapshot::default()).unwrap();
@@ -7676,6 +7679,7 @@ fn smart_punctuation_settle_flips_only_where_the_old_default_was_off() {
     assert!(desktop.smart_punctuation_repeat);
     assert!(desktop.smart_punctuation_direct_digit);
     assert!(desktop.smart_punctuation_direct_letter);
+    assert!(!desktop.smart_punctuation_digit_period);
     assert!(!desktop.smart_punctuation_space_convert);
     assert!(desktop.smart_punctuation_migrated);
     // 用户之后关掉，再走一遍迁移也不会打开。

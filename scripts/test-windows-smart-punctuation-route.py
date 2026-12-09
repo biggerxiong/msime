@@ -24,6 +24,7 @@ namespace Global {
 std::atomic<bool> SmartPunctuationEnabled{true};
 std::atomic<bool> SmartPunctuationDirectDigitEnabled{true};
 std::atomic<bool> SmartPunctuationDirectLetterEnabled{true};
+std::atomic<bool> SmartPunctuationDigitPeriodEnabled{false};
 }
 struct Host {
     int calls = 0;
@@ -96,6 +97,11 @@ int main() {
         for (const WCHAR before : {WCHAR{0}, L'中', L' '})
             assert(engine.ResolvePunctuation(key, before) == engine.GetPunctuation(key));
         Global::SmartPunctuationDirectDigitEnabled = false;
+        assert(engine.ResolvePunctuation(key, L'1') == engine.GetPunctuation(key));
+        Global::SmartPunctuationDigitPeriodEnabled = true;
+        assert(engine.ResolvePunctuation(key, L'1') ==
+               (key == L'.' ? std::wstring(1, key) : engine.GetPunctuation(key)));
+        Global::SmartPunctuationDigitPeriodEnabled = false;
         assert(engine.ResolvePunctuation(key, L'1') == engine.GetPunctuation(key));
         Global::SmartPunctuationDirectDigitEnabled = true;
         Global::SmartPunctuationDirectLetterEnabled = false;

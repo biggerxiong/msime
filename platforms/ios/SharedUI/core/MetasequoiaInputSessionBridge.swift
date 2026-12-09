@@ -806,6 +806,7 @@ final class MetasequoiaInputSessionBridge: @unchecked Sendable {
   private static let appEditedKeys = [
     "smart_punctuation", "smart_punctuation_repeat", "smart_punctuation_space_convert",
     "smart_punctuation_direct_digit", "smart_punctuation_direct_letter",
+    "smart_punctuation_digit_period",
     "paired_punctuation", "punctuation_lock",
     // 「双拼显示原始按键」 on the candidate page: the session rebuilds its Engine with it once idle, like the punctuation fields.
     "shuangpin_preedit_uses_raw",

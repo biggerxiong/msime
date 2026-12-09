@@ -149,7 +149,8 @@ function SmartPunctuationRow({
   const inert =
     state.smart_punctuation &&
     !state.smart_punctuation_direct_digit &&
-    !state.smart_punctuation_direct_letter;
+    !state.smart_punctuation_direct_letter &&
+    !state.smart_punctuation_digit_period;
   return (
     <SwitchRow
       title={smartPunctuation[1]}

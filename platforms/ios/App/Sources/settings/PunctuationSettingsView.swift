@@ -8,6 +8,7 @@ struct PunctuationSettingsView: View {
   @State private var repeatToChinese = true
   @State private var spaceConvert = false
   @State private var directDigit = true
+  @State private var digitPeriod = false
   @State private var directLetter = true
   @State private var paired = true
   @State private var lock = "follow"
@@ -65,6 +66,8 @@ struct PunctuationSettingsView: View {
                   isOn: stored("smart_punctuation_space_convert", $spaceConvert), identifier: "smartPunctuationSpaceConvert")
         smartRule("数字后直出", info: "数字后输入逗号、句点或冒号时保留英文标点",
                   isOn: stored("smart_punctuation_direct_digit", $directDigit), identifier: "smartPunctuationDirectDigit")
+        smartRule("数字后的句号用英文", info: "数字后输入句号时使用英文句号。逗号、冒号和其他符号不变",
+                  isOn: stored("smart_punctuation_digit_period", $digitPeriod), identifier: "smartPunctuationDigitPeriod")
         smartRule("字母后直出", info: "字母后输入逗号、句点或冒号时保留英文标点",
                   isOn: stored("smart_punctuation_direct_letter", $directLetter), identifier: "smartPunctuationDirectLetter")
       } footer: {
@@ -158,6 +161,8 @@ struct PunctuationSettingsView: View {
     repeatToChinese = preferences["smart_punctuation_repeat"] as? Bool ?? repeatToChinese
     spaceConvert = preferences["smart_punctuation_space_convert"] as? Bool ?? spaceConvert
     directDigit = preferences["smart_punctuation_direct_digit"] as? Bool ?? directDigit
+    // 关着时文档里没有这个键，缺键就是关。
+    digitPeriod = preferences["smart_punctuation_digit_period"] as? Bool ?? false
     directLetter = preferences["smart_punctuation_direct_letter"] as? Bool ?? directLetter
     paired = preferences["paired_punctuation"] as? Bool ?? paired
     lock = preferences["punctuation_lock"] as? String ?? lock

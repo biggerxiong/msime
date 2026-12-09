@@ -11546,6 +11546,49 @@ fn a_legacy_preferences_document_loads_with_smart_punctuation_settled() {
     assert_eq!(preferences["smart_punctuation_migrated"], true);
 }
 
+/// 「数字后的句号用英文」默认关。关掉数字后直出再打开它时，只有句号留给宿主按 ASCII 上屏，逗号和冒号仍是中文，字母后的句号也不变。
+#[test]
+fn digit_period_switch_keeps_only_the_period_after_a_digit() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = test_host_preferences(
+        dir.path(),
+        Preferences {
+            smart_punctuation: true,
+            smart_punctuation_direct_digit: false,
+            smart_punctuation_direct_letter: false,
+            smart_punctuation_digit_period: true,
+            ..chinese_preferences()
+        },
+    );
+    assert_eq!(read(msime_client_focus(handle, true))["ok"], true);
+    let period = read(msime_client_punctuation_with_context(
+        handle,
+        b'.',
+        u32::from('1'),
+    ));
+    assert_eq!(period["ok"], true);
+    assert_eq!(period["value"]["handled"], false);
+    for (punctuation, chinese) in [(b',', "，"), (b':', "：")] {
+        let result = read(msime_client_punctuation_with_context(
+            handle,
+            punctuation,
+            u32::from('1'),
+        ));
+        assert_eq!(
+            result["value"]["commit"], chinese,
+            "{}",
+            punctuation as char
+        );
+    }
+    let letter = read(msime_client_punctuation_with_context(
+        handle,
+        b'.',
+        u32::from('a'),
+    ));
+    assert_eq!(letter["value"]["commit"], "。");
+    read(msime_client_destroy(handle));
+}
+
 #[test]
 fn contextual_punctuation_respects_editor_context_preferences_and_composition() {
     let dir = tempfile::tempdir().unwrap();

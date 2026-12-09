@@ -631,6 +631,7 @@ impl HostSession {
             smart_punctuation: self.applied.smart_punctuation,
             direct_digit: self.applied.smart_punctuation_direct_digit,
             direct_letter: self.applied.smart_punctuation_direct_letter,
+            digit_period: self.applied.smart_punctuation_digit_period,
             lock,
             caps_lock_ascii: self.caps_lock && self.applied.caps_lock_ascii_punctuation,
         }

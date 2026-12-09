@@ -465,6 +465,8 @@ struct State {
   // Which preceding characters keep a smart mark ASCII: the settings page's "direct digit" and "direct letter" switches, which the shared route (and so the Fcitx5 host) already honours.
   bool smart_punctuation_direct_digit = true;
   bool smart_punctuation_direct_letter = true;
+  // 只把数字后的句号留成 ASCII。默认关，缺键时也是关。
+  bool smart_punctuation_digit_period = false;
   bool paired_punctuation = true;
   bool pure_shift_candidate = false;
   bool pure_ctrl_candidate = false;
@@ -1105,6 +1107,7 @@ struct State {
         preferences.value("smart_punctuation_space_convert", false);
     smart_punctuation_direct_digit = preferences.value("smart_punctuation_direct_digit", true);
     smart_punctuation_direct_letter = preferences.value("smart_punctuation_direct_letter", true);
+    smart_punctuation_digit_period = preferences.value("smart_punctuation_digit_period", false);
     paired_punctuation = options.at("preferences").value("paired_punctuation", true);
     punctuation_lock = preferences.value("punctuation_lock", "follow");
     if (punctuation_lock == "chinese")
@@ -1181,6 +1184,7 @@ struct State {
         preferences.value("smart_punctuation_space_convert", false);
     smart_punctuation_direct_digit = preferences.value("smart_punctuation_direct_digit", true);
     smart_punctuation_direct_letter = preferences.value("smart_punctuation_direct_letter", true);
+    smart_punctuation_digit_period = preferences.value("smart_punctuation_digit_period", false);
     paired_punctuation = paired_punctuation_override.value_or(
         preferences.value("paired_punctuation", true));
     punctuation_lock = punctuation_lock_override.value_or(
@@ -2140,12 +2144,15 @@ std::size_t surrounding_byte_offset(const State &s, guint offset) {
   }
   return static_cast<std::size_t>(position - utf8);
 }
-bool smart_punctuation_keeps_ascii_after(const State &s, unsigned char value) {
+bool smart_punctuation_keeps_ascii_after(const State &s, unsigned char value, guint key) {
   if (value >= 0x80) return false;
-  if (value >= '0' && value <= '9') return s.smart_punctuation_direct_digit;
+  if (value >= '0' && value <= '9') {
+    if (s.smart_punctuation_direct_digit) return true;
+    return key == '.' && s.smart_punctuation_digit_period;
+  }
   return is_ascii_alphanumeric(value) && s.smart_punctuation_direct_letter;
 }
-bool smart_punctuation_preceded_by_ascii_alphanumeric(const State &s) {
+bool smart_punctuation_preceded_by_ascii_alphanumeric(const State &s, guint key) {
   // A highlighted candidate is the preceding text for punctuation finishing
   // an active composition. This mirrors the Windows TSF path, while IBus
   // surrounding text supplies the document character for a pure punctuation
@@ -2160,19 +2167,19 @@ bool smart_punctuation_preceded_by_ascii_alphanumeric(const State &s) {
         if (text.empty())
           break;
         const auto last = static_cast<unsigned char>(text.back());
-        return smart_punctuation_keeps_ascii_after(s, last);
+        return smart_punctuation_keeps_ascii_after(s, last, key);
       }
     }
   }
   if (!s.surrounding_valid) {
     if (s.smart_punctuation_passthrough) {
       return smart_punctuation_keeps_ascii_after(
-          s, *s.smart_punctuation_passthrough);
+          s, *s.smart_punctuation_passthrough, key);
     }
     if (!s.smart_punctuation_shadow_valid || s.smart_punctuation_shadow.empty())
       return false;
     const auto last = static_cast<unsigned char>(s.smart_punctuation_shadow.back());
-    return smart_punctuation_keeps_ascii_after(s, last);
+    return smart_punctuation_keeps_ascii_after(s, last, key);
   }
   const auto &surrounding = s.surrounding_text;
   // A commit replaces the selection, so inspect the character before its start.
@@ -2180,13 +2187,13 @@ bool smart_punctuation_preceded_by_ascii_alphanumeric(const State &s) {
       s, std::min(s.surrounding_cursor, s.surrounding_anchor));
   if (cursor == 0)
     return s.smart_punctuation_passthrough &&
-           smart_punctuation_keeps_ascii_after(s, *s.smart_punctuation_passthrough);
+           smart_punctuation_keeps_ascii_after(s, *s.smart_punctuation_passthrough, key);
   const auto value = static_cast<unsigned char>(surrounding[cursor - 1]);
   // A UTF-8 continuation byte means the preceding code point is non-ASCII.
   if (is_ascii_alphanumeric(value))
-    return smart_punctuation_keeps_ascii_after(s, value);
+    return smart_punctuation_keeps_ascii_after(s, value, key);
   return s.smart_punctuation_passthrough &&
-         smart_punctuation_keeps_ascii_after(s, *s.smart_punctuation_passthrough);
+         smart_punctuation_keeps_ascii_after(s, *s.smart_punctuation_passthrough, key);
 }
 bool smart_punctuation_repeat_matches_document(const State &s) {
   if (s.surrounding_valid && s.surrounding_cursor != s.surrounding_anchor)
@@ -8534,7 +8541,7 @@ gboolean process_key(IBusEngine *engine, guint key, guint keycode, guint flags) 
     if (!without_host_punctuation && !preserved_english_key && s.chinese_punctuation && s.smart_punctuation &&
         is_smart_punctuation_key(key) &&
         s.smart_punctuation_rejected != static_cast<char>(key) &&
-        smart_punctuation_preceded_by_ascii_alphanumeric(s)) {
+        smart_punctuation_preceded_by_ascii_alphanumeric(s, key)) {
       const auto &editing_text = s.view.at("editing_text").get<std::string>();
       const auto &candidates = s.view.at("candidates");
       const bool has_composition = !editing_text.empty() ||
