@@ -2,7 +2,7 @@
 
 Status: implemented
 
-设置入口见 [2026-12-08 识别服务下拉框](2026-12-08-tencent-asr-settings-dropdown.md)。本篇写协议、签名、分句和凭据。
+设置入口见 [2026-12-08 识别服务下拉框](2026-12-08-tencent-asr-settings-dropdown.md)。本篇写协议、签名、分句和凭据。混元预览版不再把 `filter_punc` 和 `convert_num_mode` 签进握手，见 [2026-12-09 混元预览版握手参数](../bug-fix/2026-12-09-hy-asr-preview-handshake.md)。
 
 ## Problem
 

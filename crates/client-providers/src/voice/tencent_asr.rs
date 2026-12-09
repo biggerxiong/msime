@@ -159,14 +159,19 @@ pub fn signed_websocket_url(params: &SignedUrlParams<'_>) -> Option<String> {
     values.insert("timestamp", params.timestamp.to_string());
     values.insert("voice_format", "1".into());
     values.insert("voice_id", voice_id.to_owned());
-    values.insert(
-        "convert_num_mode",
-        if params.enable_itn { "1" } else { "0" }.into(),
-    );
-    values.insert(
-        "filter_punc",
-        if params.enable_punc { "0" } else { "1" }.into(),
-    );
+    // 混元预览版不接受普通话引擎专有的 `filter_punc` / `convert_num_mode`，带上会以 4001
+    // 拒绝整次握手。不传时服务端默认就是智能数字转换并保留句末句号。`16k_zh` 与
+    // `16k_zh_en` 仍按开关传递。`needvad` 没有这条约束，各模型都传。
+    if model != DEFAULT_MODEL {
+        values.insert(
+            "convert_num_mode",
+            if params.enable_itn { "1" } else { "0" }.into(),
+        );
+        values.insert(
+            "filter_punc",
+            if params.enable_punc { "0" } else { "1" }.into(),
+        );
+    }
     let query = values
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
@@ -479,10 +484,12 @@ mod tests {
         })
         .unwrap();
         assert!(url.starts_with(
-            "wss://asr.cloud.tencent.com/asr/v2/1259220000?convert_num_mode=1&engine_model_type=Hy-ASR-3.0-preview&expired=1700000300&filter_punc=0&needvad=1&nonce=4294967295&secretid=AKIDsynthetic_Secret-Id&timestamp=1700000000&voice_format=1&voice_id=c64385ee-3e5c-4fc5-bbfd-7c71addb35b0&signature="
+            "wss://asr.cloud.tencent.com/asr/v2/1259220000?engine_model_type=Hy-ASR-3.0-preview&expired=1700000300&needvad=1&nonce=4294967295&secretid=AKIDsynthetic_Secret-Id&timestamp=1700000000&voice_format=1&voice_id=c64385ee-3e5c-4fc5-bbfd-7c71addb35b0&signature="
         ));
+        assert!(!url.contains("convert_num_mode="));
+        assert!(!url.contains("filter_punc="));
 
-        let signed = "asr.cloud.tencent.com/asr/v2/1259220000?convert_num_mode=1&engine_model_type=Hy-ASR-3.0-preview&expired=1700000300&filter_punc=0&needvad=1&nonce=4294967295&secretid=AKIDsynthetic_Secret-Id&timestamp=1700000000&voice_format=1&voice_id=c64385ee-3e5c-4fc5-bbfd-7c71addb35b0";
+        let signed = "asr.cloud.tencent.com/asr/v2/1259220000?engine_model_type=Hy-ASR-3.0-preview&expired=1700000300&needvad=1&nonce=4294967295&secretid=AKIDsynthetic_Secret-Id&timestamp=1700000000&voice_format=1&voice_id=c64385ee-3e5c-4fc5-bbfd-7c71addb35b0";
         let signature = base64::engine::general_purpose::STANDARD
             .encode(hmac_sha1(b"syntheticSecretKey", signed.as_bytes()));
         assert!(url.ends_with(&format!(
@@ -498,10 +505,8 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "convert_num_mode",
                 "engine_model_type",
                 "expired",
-                "filter_punc",
                 "needvad",
                 "nonce",
                 "secretid",
@@ -584,10 +589,18 @@ mod tests {
         // 空模型回落到默认模型，不自动换成候选里的其他模型。
         let defaults = signed_with(|p| p.model = "").unwrap();
         assert!(defaults.contains("engine_model_type=Hy-ASR-3.0-preview"));
+        assert!(!defaults.contains("convert_num_mode="));
+        assert!(!defaults.contains("filter_punc="));
         for model in ["16k_zh_en", "16k_zh"] {
-            assert!(signed_with(|p| p.model = model)
-                .unwrap()
-                .contains(&format!("engine_model_type={model}")));
+            let url = signed_with(|p| {
+                p.model = model;
+                p.enable_itn = false;
+                p.enable_punc = false;
+            })
+            .unwrap();
+            assert!(url.contains(&format!("engine_model_type={model}")));
+            assert!(url.contains("convert_num_mode=0"));
+            assert!(url.contains("filter_punc=1"));
         }
     }
 

@@ -348,9 +348,7 @@ mod tests {
                     "{}",
                     request.endpoint
                 );
-                assert!(request
-                    .endpoint
-                    .contains("engine_model_type=Hy-ASR-3.0-preview"));
+                assert!(request.endpoint.contains("engine_model_type=16k_zh"));
                 assert!(request.endpoint.contains("convert_num_mode=0"));
                 assert!(request.endpoint.contains("filter_punc=1"));
                 assert!(request.endpoint.contains("signature="));
@@ -362,6 +360,7 @@ mod tests {
             called: Cell::new(false),
         };
         let mut config = config();
+        config["model"] = json!("16k_zh");
         config["enable_itn"] = json!(false);
         config["enable_punc"] = json!(false);
         let result = test(&config, &transport);
@@ -376,11 +375,11 @@ mod tests {
         impl Transport for Fake {
             fn probe(&self, request: &ProbeRequest) -> Result<(), Failure> {
                 assert!(request.endpoint.starts_with(
-                    "wss://asr.cloud.tencent.com/asr/v2/1259220000?convert_num_mode=1"
+                    "wss://asr.cloud.tencent.com/asr/v2/1259220000?engine_model_type=Hy-ASR-3.0-preview"
                 ));
-                assert!(request
-                    .endpoint
-                    .contains("engine_model_type=Hy-ASR-3.0-preview"));
+                assert!(!request.endpoint.contains("convert_num_mode="));
+                assert!(!request.endpoint.contains("filter_punc="));
+                assert!(request.endpoint.contains("needvad=1"));
                 Ok(())
             }
         }
